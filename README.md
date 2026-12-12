@@ -1,8 +1,21 @@
-# 实验二 · 阶段②
+# 实验二 · RISC-V 与 4×4 脉动阵列 SoC
 
-以 [V1.2](扩展实验.md) 为准。独立加速器的真实数据通路为远程 EGO1 → 课程平台 IP → 8 字节应用帧 → BRAM → 4×4 OS 阵列 → C 存储器 → 分包响应。CPU 只在独立测试环境运行。未开始阶段③。
+按 [V1.2](扩展实验.md) 完成了[阶段③ SoC 与推理](阶段三.md)。[五级 RISC-V](rtl/cpu/rv32_core.v) 执行 [CNN 固件](firmware/infer.c)，在[整机](rtl/soc/inference.v)内自主调度 DMA 和 [4×4 OS 阵列](rtl/array/os_accel.v)。远程 EGO1 上同一张 MNIST 图，两种模式均预测为 7，十项得分逐位一致，含搬运与调度的板上加速比为 6.92×。
 
-## 从实验二目录运行
+## 阶段③ · 本地复核实板数据
+
+从实验二目录执行，只需 Python 3.10+。整机仿真、训练、构建及串口操作见[复现说明](阶段三.md)。
+
+```powershell
+python infer.py --verify examples/ego1_soc.hex
+python infer.py --cpu --seq 32 --verify examples/ego1_cpu.hex
+```
+
+## 阶段② · 独立加速器与 CPU
+
+独立加速器的数据通路为远程 EGO1 → 课程平台 IP → 8 字节应用帧 → BRAM → 4×4 OS 阵列 → C 存储器 → 分包响应。该版本的 CPU 只在独立测试环境运行。
+
+### 从实验二目录运行
 
 ```powershell
 python regress.py
