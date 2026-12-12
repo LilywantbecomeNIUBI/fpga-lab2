@@ -21,5 +21,6 @@
   "flags": {"CTRL_START": 1, "CTRL_CLEAR": 2, "STATUS_BUSY": 1, "STATUS_DONE": 2, "STATUS_ERROR": 4},
   "wire": {"SYNC": 165, "FRAME_BYTES": 8, "CRC_POLY": 7, "TIMEOUT_MS": 2000, "RETRIES": 3},
   "commands": {"ADDR": 1, "WRITE": 2, "READ": 3, "ACK": 128, "NAK": 129},
+  "nak": {"ADDR": 1, "BUSY": 2, "INVALID": 3, "SEQ": 4},
   "custom_opcodes": {}
 }

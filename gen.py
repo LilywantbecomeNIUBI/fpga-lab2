@@ -45,7 +45,7 @@ def constants(spec):
         put('REG_' + name, values['MMIO_BASE'] + offset)
 
     for group, prefix in [('board', ''), ('wire', ''), ('flags', ''),
-                          ('commands', 'CMD_'), ('custom_opcodes', 'INSN_')]:
+                          ('commands', 'CMD_'), ('nak', 'NAK_'), ('custom_opcodes', 'INSN_')]:
         for name, value in spec[group].items():
             put(prefix + name, value)
     codes = list(spec['commands'].values())

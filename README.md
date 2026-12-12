@@ -1,51 +1,32 @@
-# 实验二 · 阶段① 平台与架构
+# 实验二 · 阶段②
 
-需求以 [扩展实验 V1.2](扩展实验.md) 为准。先完成独立 4×4 Output Stationary 加速器，再接入通过独立验证的五级 RV32I + Zmmul CPU。当前可运行 Python 参考模型、通信检查与预算核算，尚无实验二加速器 RTL。
+以 [V1.2](扩展实验.md) 为准。独立加速器的真实数据通路为远程 EGO1 → 课程平台 IP → 8 字节应用帧 → BRAM → 4×4 OS 阵列 → C 存储器 → 分包响应。CPU 只在独立测试环境运行。未开始阶段③。
 
-## 快速复现
-
-从本目录的 PowerShell 执行。核心部分只用 Python 3.10+ 标准库。
+## 从实验二目录运行
 
 ```powershell
-python gen.py --check
-python -m unittest discover -s tests -v
-python gemm.py examples/os4.json --out out/os4
-python budget.py
-python uart.py --verify examples/ego1_echo.hex
+python regress.py
+python regress.py --full
+python integrate.py --build
+python host.py examples/os4.json --save out/requests.hex
+python host.py examples/os4.json --verify examples/ego1_os4.hex
 ```
 
-修改 [interface.json](interface.json) 后运行 `python gen.py`，提交三份生成文件。常量改变后要重新运行各项检查。接口语义见 [接口与预算](设计.md)。
+- 第一行只需 Python 3.10+ 和 Icarus Verilog。依次检查接口生成物、数值与协议单测、阵列、模型与真实串口链路、四个连续任务及 CPU 差分。
+- --full 增加 [Zig 和上游测试](tests/cpu/README.md)、独立 CPU 软件矩阵及远程平台封装仿真。--baud 附加真实分频的串行回归。实验一和实验二目录保持相邻。
+- --build 在平台封装仿真通过后调用 Vivado 2022.2，支持 --vivado 指定 vivado.bat。只使用当次命令成功生成的 out/vivado/ego1_gemm.bit。CPU 单独用 python cpu_ooc.py 生成 OOC 报告，不进入该 bit。
+- 上板前核对当次时序、DRC、资源和布线报告。平台选 ego1、230400 8N1、HEX，上传独立加速器 bit，开启采样以观察诊断灯。逐行发送 requests.hex，收到完整 8 字节应答后再发下一行。重试只重发原帧，序号冲突时换 --seq 起点重建任务。
+- 网页只保留最近 128 B。每帧记录最新 8 B，按序写入 replies.hex。也可每 16 帧记录一次完整窗口，最后只取余下的新字节。4×4 示例共 38 帧，分组保存 128 + 128 + 48 B。执行 `python host.py examples/os4.json --verify replies.hex` 检查 CRC、序号、ACK、完成状态、有效 MAC、周期及全部有符号输出。
 
-有 Icarus Verilog 时可运行以下独立检查。
+## 设计和验证入口
 
-```powershell
-iverilog -g2012 -Igenerated -o out/vector.vvp tests/vector_smoke.v
-vvp out/vector.vvp
-python sim_echo.py
-```
+| 范围 | 文件 |
+|---|---|
+| 统一定义 | [interface.json](interface.json) 改后运行 python gen.py，更新 C、Verilog 和 Python 常量 |
+| 计算模型 | [gemm.py](gemm.py)、[阶段一记录](阶段一.md)、[初始预算](设计.md) |
+| 阵列与分块 | [PE、阵列和控制器](rtl/array/README.md) |
+| 串口与存储 | [协议和独立测试](tests/link/README.md)、[实际连接](rtl/standalone.v) |
+| CPU | [独立验证说明及开源许可证](tests/cpu/README.md) |
+| 板级 | [顶层](board/ego1_gemm.v)、[构建](integrate.py)、[阶段②记录](阶段二.md) |
 
-第一项依赖上面的 out/os4，行为级检查有符号读入及行列顺序。第二项临时复制相邻实验一的顶层和 IP 仿真，结束后自动清理。原 IP 使用标识符 type，因此按 Verilog 2005 解析。它需要实验一目录，其他命令不依赖实验一。
-
-## 远程 EGO1
-
-2026-12-13 在[教学平台](http://education.nat100.top/frontend/#/userCenter/fpga)加载实验一 `ego1_uart_loopback_v3.bit`，100 MHz、230400 8N1，HEX 模式。每包 8 B，收到完整原样回显再发下一包。32 包共 256 B 匹配，已释放设备。第 17 包开始旧数据滚出，**网页只保留最近 128 B**。用 `python uart.py --hex` 生成 32 行，每行发送一次，在第 16、32 包后分别保存一整行回显，格式见 [实测记录](examples/ego1_echo.hex)。不要只在最后读取网页。
-
-连接前和已连接时 pySerial 均只发现 COM5、COM6 两个蓝牙端口，未打开。网页未见原始串口桥接配置，现有环境未证实 Python 可直接访问远程 UART。当前可用 Python 生成 HEX，经网页传输，再离线核对。后续自动直连需平台提供应用侧串口映射或有文档的授权接口。实验一物理引脚承载平台封装，应用层接 remote_uart_rx/tx，不能混用。
-
-```powershell
-# 首次搭建串口环境时执行前两行。本机已安装到实验二的 .venv
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe uart.py
-.\.venv\Scripts\python.exe uart.py --loop
-```
-
-默认只枚举。--loop 是 128 B 软件回环。仅确认原始应用串口映射且已加载回显 bit 时用 `uart.py --port COM号`。实验一回显不解析实验二的 ACK/CRC，也未验证连续 256 B 突发或矩阵结果回传。
-
-## 验证记录与下一步
-
-- 2026-12-13，Python 3.10.11，13 项单测通过。覆盖全部 65,536 对 INT8 乘积、正负回绕、68 组矩阵、非法输入、接口冲突、CRC、超时、重试及网页记录。软件回环 128/128 B。
-- MSVC /Zs 检查生成的 C 头通过。Icarus 行为级向量 16/16，实验一顶层 RTL 仿真回显 128/128 B。板上仅测试了实验一回显。未做实验二综合、布局布线、时序、推理或性能测量。
-- 阶段②从有符号 PE 和 4×4 OS 阵列开始。用 out/os4、非方阵 examples/gemm.json 和随机向量逐元素检查，覆盖流水线填充、排空、尾块、复位和连续任务。再接 Bank 和 UART，集成仿真及实现检查通过后做独立矩阵上板验证。CPU 单独通过指令和流水线测试后再集成。
-
-新增项目代码为本地编写。串口依赖 [pySerial 3.5](https://github.com/pyserial/pyserial)（BSD，pip 安装）。实验一及课程 IP 仅作本地参考、仿真输入和回显验证，未作为开源代码引入或再分发。
+独立版 A/B 各 4 份镜像，C 单口写回另设同步读口，共 9 个 RAMB36。LED0 指示运行，LED1 忙，LED2/3 锁存最近任务完成/错误，LED7:4 为启动次数低四位。课程 IP 和 XDC 仅从实验一读取到临时目录，保留原版权，不作为开源组件分发。实验二自行实现同步采样控制模块替换课程 IP 中的组合锁存器。测试台只在加速仿真时覆盖内外层波特率，不修改板级默认值。
