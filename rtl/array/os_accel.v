@@ -3,7 +3,7 @@
 // One matrix job per START. Each memory lane samples a byte address on
 // a rising edge, returning the corresponding byte immediately after it.
 // C is written in word units. All three memories have 4 KiB windows.
-module os_accel #(parameter SIDE = `SOC_PE_SIDE) (
+module os_accel #(parameter SIDE = `SOC_PE_SIDE, PACKED=0) (
     input wire clk, rst_n, start, accum, clear_chain,
     input wire [31:0] m, k, n,
     output wire busy,
@@ -57,7 +57,7 @@ module os_accel #(parameter SIDE = `SOC_PE_SIDE) (
         end
     endgenerate
 
-    os_mesh #(.SIDE(SIDE)) mesh (
+    os_mesh #(.SIDE(SIDE),.PACKED(PACKED)) mesh (
         .clk(clk), .rst_n(rst_n), .clear(state == SETUP && !keep_sum),
         .a_data(a_data), .b_data(b_data),
         .a_valid(valid_rows & {SIDE{returning}}),
@@ -168,8 +168,9 @@ module os_accel #(parameter SIDE = `SOC_PE_SIDE) (
                     b_ptr <= b_ptr + width_n;
                     remaining <= remaining - 1'b1;
                     if (remaining == 1) begin
-                        // 1 sync memory + 2*(SIDE-1) mesh hops + 1 product.
-                        drain_left <= 2*SIDE;
+                        // Last valid MAC = synchronous read + row/column
+                        // hops + registered multiplier (four stages if paired).
+                        drain_left <= PACKED ? SIDE+SIDE/2+3 : 2*SIDE;
                         state <= DRAIN;
                     end
                 end

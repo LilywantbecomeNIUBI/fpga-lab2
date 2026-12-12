@@ -2,7 +2,7 @@ read_verilog [glob rtl/*.v]
 read_verilog [glob ip/*.v]
 read_verilog -sv [glob ip/*.sv]
 read_xdc ego1.xdc
-synth_design -top ego1_soc -part xc7a35tcsg324-1 -include_dirs generated
+synth_design -top ego1_soc -part xc7a35tcsg324-1 -include_dirs generated -generic [lindex $argv 0]
 opt_design
 place_design
 phys_opt_design

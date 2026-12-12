@@ -4,7 +4,8 @@ import gzip, struct
 import numpy as np
 from reference import HERE
 
-data=HERE.parent/'out/mnist'
+import argparse
+
 def load(name,skip):
     return np.frombuffer(gzip.decompress((data/(name+'.gz')).read_bytes()),np.uint8)[skip:]
 
@@ -27,7 +28,11 @@ def predict(x,model):
         x=y[:,:2*side,:2*side].reshape(len(x),side,2,side,2,n).max(axis=(2,4))
 
 if __name__=='__main__':
-    model=(HERE/'model.bin').read_bytes()
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--fashion',action='store_true')
+    fashion=parser.parse_args().fashion
+    data=HERE.parent/'out'/('fashion' if fashion else 'mnist')
+    model=((HERE/'fashion' if fashion else HERE)/'model.bin').read_bytes()
     x=load('t10k-images-idx3-ubyte',16).reshape(-1,28,28,1)
     y=load('t10k-labels-idx1-ubyte',8)
     scores=np.concatenate([predict((batch.astype(np.int32)*127+127)//255,model)

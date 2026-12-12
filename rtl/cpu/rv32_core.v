@@ -2,6 +2,7 @@
 // is in MEM. EX resolves all redirects and exceptions, before younger stores.
 module rv32_core #(
     parameter SYNC_IMEM = 1,
+    parameter [6:0] MAX4_OPCODE = 0,
     parameter [31:0] RESET_PC = 32'h00000000,
     parameter [31:0] TRAP_PC = 32'h00000100
 ) (
@@ -50,7 +51,8 @@ module rv32_core #(
     wire [2:0] f3=xi[14:12];
     wire [4:0] rs1=xi[19:15], rs2=xi[24:20], rd=xi[11:7];
     wire d_uses1 = di[6:0]!=LUI && di[6:0]!=AUIPC && di[6:0]!=JAL;
-    wire d_uses2 = di[6:0]==STORE || di[6:0]==BRANCH || di[6:0]==OP;
+    wire d_uses2 = di[6:0]==STORE || di[6:0]==BRANCH || di[6:0]==OP ||
+                   (MAX4_OPCODE!=0 && di[6:0]==MAX4_OPCODE);
     wire load_use = dv && xv && op==LOAD && rd!=0 &&
                     ((d_uses1 && dr1==rd) || (d_uses2 && dr2==rd));
 
@@ -166,6 +168,14 @@ module rv32_core #(
         reg_write=1;
         csr_write=0;
         case (op)
+            MAX4_OPCODE: begin
+                // custom-0 R type, signed byte-wise max for four HWC channels.
+                illegal=MAX4_OPCODE==0 || f7!=0 || f3!=0;
+                result[7:0]=$signed(a[7:0])>$signed(b[7:0]) ? a[7:0] : b[7:0];
+                result[15:8]=$signed(a[15:8])>$signed(b[15:8]) ? a[15:8] : b[15:8];
+                result[23:16]=$signed(a[23:16])>$signed(b[23:16]) ? a[23:16] : b[23:16];
+                result[31:24]=$signed(a[31:24])>$signed(b[31:24]) ? a[31:24] : b[31:24];
+            end
             LUI: result=ui;
             AUIPC: result=xpc+ui;
             JAL, JALR: begin

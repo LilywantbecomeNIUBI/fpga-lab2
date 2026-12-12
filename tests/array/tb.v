@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 `include "soc.vh"
-module tb #(parameter SIDE=`SOC_PE_SIDE);
+module tb #(parameter SIDE=`SOC_PE_SIDE, PACKED=0);
     reg clk=0, rst_n=0, start=0;
     reg [31:0] m,k,n;
     wire busy, done, error, c_we;
@@ -13,7 +13,7 @@ module tb #(parameter SIDE=`SOC_PE_SIDE);
     reg [1023:0] written;
     integer file, lane, jobs=0, matched=0;
     integer words, elapsed, allowed, valid, t, expected_cycles, expected_mac;
-    os_accel #(.SIDE(SIDE)) dut (clk,rst_n,start,1'b0,1'b0,m,k,n,busy,done,error,
+    os_accel #(.SIDE(SIDE),.PACKED(PACKED)) dut (clk,rst_n,start,1'b0,1'b0,m,k,n,busy,done,error,
         a_addr,b_addr,a_data,b_data,c_we,c_addr,c_data,cycles,mac_count);
     always #5 clk = ~clk;
     always @(posedge clk) begin
@@ -36,7 +36,7 @@ module tb #(parameter SIDE=`SOC_PE_SIDE);
                 compute_end=3;
                 write_end=0;
                 for(r=0;r<m;r=r+SIDE) for(col=0;col<n;col=col+SIDE) begin
-                    compute_end=compute_end+k+1+2*SIDE;
+                    compute_end=compute_end+k+1+(PACKED ? SIDE+SIDE/2+3 : 2*SIDE);
                     if (compute_end<write_end) compute_end=write_end;
                     write_end=compute_end+((m-r<SIDE)?m-r:SIDE)*((n-col<SIDE)?n-col:SIDE);
                 end

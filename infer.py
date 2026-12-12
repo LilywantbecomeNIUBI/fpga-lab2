@@ -1,4 +1,4 @@
-"""Stage 3 host. Default output is one request per line for the web HEX console."""
+"""CNN inference host. Default output is one request per line for the web HEX console."""
 from pathlib import Path
 import argparse, json, time
 from generated import soc as s
@@ -8,7 +8,9 @@ from cnn.reference import infer,HERE
 FIELDS=['RUN_STATUS','RESULT','CPU_CYCLES','ACC_CYCLES','MAC_COUNT','DMA_CYCLES','DMA_WAIT',
         'LAYER1','LAYER2','FC','KERNEL']
 
-def plan(mode=0,seq=0,uploads=(),full=True):
+PMU=['CONFIG','OVERLAP','MEM_OPS','MEM_WAIT','MAX4_COUNT']
+
+def plan(mode=0,seq=0,uploads=(),full=True,pmu=False):
     rows=[]
     def add(key,cmd,arg):
         i=(seq+len(rows))%256
@@ -19,7 +21,7 @@ def plan(mode=0,seq=0,uploads=(),full=True):
         for i in range(0,len(data),128):
             add('data',s.CMD_BURST,data[i:i+128])
     add('run',s.CMD_RUN,mode)
-    for key in FIELDS:
+    for key in FIELDS+(PMU if pmu else []):
         add(key,s.CMD_PEEK,getattr(s,'REG_'+key))
     if full:
         for j in range(10):
@@ -37,7 +39,7 @@ def verify(rows,raw,scores,mode):
         if key.isdigit():
             if v!=scores[int(key)]&0xffffffff:
                 raise ValueError(('logit',key,v))
-        elif key in FIELDS:
+        elif key in FIELDS+PMU:
             result[key]=v
         elif v:
             raise ValueError((key,v))
@@ -53,13 +55,28 @@ def verify(rows,raw,scores,mode):
         raise ValueError(result)
     result['ms']=result['CPU_CYCLES']*1000/s.CORE_HZ
     result['matrix_ms']=result['KERNEL' if mode else 'ACC_CYCLES']*1000/s.CORE_HZ
+    if 'CONFIG' in result:
+        config=result['CONFIG']
+        side=config&255
+        optimized=bool(config&512) and not mode
+        if side not in (4,8) or config>>10 or not result['MEM_OPS'] or not result['MEM_WAIT']:
+            raise ValueError(result)
+        if result['MAX4_COUNT']!=(1314 if optimized else 0) or bool(result['OVERLAP'])!=optimized:
+            raise ValueError(result)
+        if result['OVERLAP']>min(result['DMA_CYCLES'],result['ACC_CYCLES']):
+            raise ValueError(result)
+        slots=side*side*result['ACC_CYCLES']
+        if slots<result['MAC_COUNT'] or result['ACC_CYCLES']>result['CPU_CYCLES']:
+            raise ValueError(result)
+        result['idle_pe_cycles']=slots-result['MAC_COUNT']
+        result['utilization_pct']=round(100*result['MAC_COUNT']/slots,2) if slots else 0
     return result
 
-def exchange(port,rows):
+def exchange(port,rows,progress=None):
     """Measure request/ACK transactions, excluding the intentional run delay."""
     replies=bytearray()
     elapsed=0
-    for key,frame in rows:
+    for pos,(key,frame) in enumerate(rows,1):
         i,cmd,arg=decode(frame[:8])
         if cmd==s.CMD_BURST:
             arg=frame[8:-1]
@@ -69,6 +86,8 @@ def exchange(port,rows):
         value=transaction(port,i,cmd,arg)
         elapsed+=time.perf_counter_ns()-start
         replies.extend(encode(i,s.CMD_ACK,value))
+        if progress:
+            progress(pos,len(rows),key,value)
     return replies,elapsed/1e6
 
 if __name__=='__main__':
@@ -81,16 +100,19 @@ if __name__=='__main__':
     g=p.add_mutually_exclusive_group()
     g.add_argument('--port')
     g.add_argument('--verify',type=Path)
+    p.add_argument('--pmu',action='store_true',help='phase 4 extended counters')
+    p.add_argument('--fashion',action='store_true',help='use preloaded Fashion-MNIST assets')
     a=p.parse_args()
-    model=(a.model or HERE/'model.bin').read_bytes()
-    image=(a.image or HERE/'input.bin').read_bytes()
+    assets=HERE/'fashion' if a.fashion else HERE
+    model=(a.model or assets/'model.bin').read_bytes()
+    image=(a.image or assets/'input.bin').read_bytes()
     if len(image)!=784 or len(model)!=5372:
         p.error('invalid asset length')
     _,scores=infer(model,image)
     uploads=[]
     if a.model: uploads.append((s.MODEL_BASE,model))
     if a.image: uploads.append((s.ACT0_BASE,image))
-    rows=plan(int(a.cpu),a.seq,uploads,not a.summary)
+    rows=plan(int(a.cpu),a.seq,uploads,not a.summary,a.pmu)
     if a.port:
         import serial
         with serial.Serial(a.port,s.UART_BAUD,timeout=s.TIMEOUT_MS/1000) as port:

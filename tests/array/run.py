@@ -47,6 +47,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--random", type=int, default=48)
     parser.add_argument("--side", type=int, choices=(2,4,8))
+    parser.add_argument('--packed',action='store_true')
     args = parser.parse_args()
     generate(check=True)
     with TemporaryDirectory() as directory:
@@ -58,6 +59,9 @@ def main():
              "rtl/array/os_pe.v", "tests/array/tb_pe.v"], cwd=ROOT,check=True)
         run(["vvp", "pe.vvp"], cwd=tmp, check=True,timeout=30)
         params = [] if args.side is None else [f"-Ptb.SIDE={args.side}"]
+        if args.packed:
+            params.append('-Ptb.PACKED=1')
+            source.append('rtl/packed_mul.v')
         run(["iverilog", "-g2005", "-Igenerated", "-s", "tb", *params, "-o",
              str(tmp / "sim.vvp"), *source, "tests/array/tb.v"], cwd=ROOT,check=True)
         run(["vvp", "sim.vvp"],cwd=tmp, check=True,timeout=150)

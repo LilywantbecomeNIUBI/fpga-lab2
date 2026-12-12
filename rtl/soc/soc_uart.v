@@ -1,8 +1,11 @@
 `include "soc.vh"
 // Stage 3 stop-and-wait endpoint. PEEK takes an absolute register address,
 // so changes in status never move the upload cursor.
-module soc_uart #(parameter integer CLKS_PER_BIT=`SOC_CORE_HZ/`SOC_UART_BAUD,
+module soc_uart #(parameter SIDE=`SOC_PE_SIDE, PACKED=0, FAST=0, parameter integer CLKS_PER_BIT=`SOC_CORE_HZ/`SOC_UART_BAUD,
     parameter integer TX_GAP=60*CLKS_PER_BIT, GAP_CLOCKS=`SOC_CORE_HZ)(
+`ifdef SOC_PANEL
+    input wire panel_start,panel_cpu,
+`endif
     input wire clk,rst_n,rx,output wire tx,output wire [7:0] led,diagnostic
 );
     wire [7:0] rx_byte, tx_byte;
@@ -74,7 +77,9 @@ module soc_uart #(parameter integer CLKS_PER_BIT=`SOC_CORE_HZ/`SOC_UART_BAUD,
             case(p)
                 `SOC_REG_RUN_STATUS,`SOC_REG_RESULT,`SOC_REG_CPU_CYCLES,`SOC_REG_ACC_CYCLES,
                 `SOC_REG_MAC_COUNT,`SOC_REG_DMA_CYCLES,`SOC_REG_DMA_WAIT,`SOC_REG_LAYER1,
-                `SOC_REG_LAYER2,`SOC_REG_FC,`SOC_REG_KERNEL:visible=1;
+                `SOC_REG_LAYER2,`SOC_REG_FC,`SOC_REG_KERNEL,
+                `SOC_REG_CONFIG,`SOC_REG_OVERLAP,`SOC_REG_MEM_OPS,
+                `SOC_REG_MEM_WAIT,`SOC_REG_MAX4_COUNT:visible=1;
                 default:visible=p[1:0]==0 && p>=`SOC_REG_LOGITS && p<`SOC_REG_LOGITS+40;
             endcase
         end
@@ -96,9 +101,15 @@ module soc_uart #(parameter integer CLKS_PER_BIT=`SOC_CORE_HZ/`SOC_UART_BAUD,
         endcase
     end
     wire accept=req_valid && !retry && !reject && !committing;
-    wire go=accept && cmd==`SOC_CMD_RUN;
+`ifdef SOC_PANEL
+    wire manual=panel_start && !running && !committing && !req_valid;
+`else
+    wire manual=0;
+    wire panel_cpu=0;
+`endif
+    wire go=(accept && cmd==`SOC_CMD_RUN) || manual;
     wire upload=committing || (accept && cmd==`SOC_CMD_WRITE);
-    inference machine(clk,rst_n,go,arg[0],upload,ptr[15:0],
+    inference #(.SIDE(SIDE),.PACKED(PACKED),.FAST(FAST)) machine(clk,rst_n,go,manual ? panel_cpu : arg[0],upload,ptr[15:0],
         committing ? burst_word : arg,arg,value,running,finished,failed,dma,acc,prediction);
     wire [47:0] ack={cmd==`SOC_CMD_PEEK ? value : 32'd0,ACK,seq_num};
     wire last_word={1'b0,burst_index}+6'd1==arg[5:0];

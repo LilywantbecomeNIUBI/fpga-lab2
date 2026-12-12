@@ -1,5 +1,6 @@
 """Run with torch 2.8 CPU and numpy 2.2.6; assets for hardware are raw LE."""
 from pathlib import Path
+import argparse
 import gzip, hashlib, urllib.request, struct
 import numpy as np
 import torch
@@ -7,17 +8,36 @@ from torch import nn
 from torch.nn import functional as F
 
 HERE = Path(__file__).resolve().parent
-CACHE = HERE.parent/'out/mnist'
+parser=argparse.ArgumentParser()
+parser.add_argument('--fashion',action='store_true')
+fashion=parser.parse_args().fashion
+CACHE = HERE.parent/'out'/('fashion' if fashion else 'mnist')
+ASSETS = HERE/'fashion' if fashion else HERE
+ASSETS.mkdir(exist_ok=True)
+FASHION_MD5={
+    'train-images-idx3-ubyte':'8d4fb7e6c68d591d4c3dfef9ec88bf0d',
+    'train-labels-idx1-ubyte':'25c81989df183df01b3e8a0aad5dffbe',
+    't10k-images-idx3-ubyte':'bef4ecab320f06d8554ea6380940ec79',
+    't10k-labels-idx1-ubyte':'bb300cfdad3c16e7a12a480ee83cd310'
+}
 CACHE.mkdir(parents=True,exist_ok=True)
 torch.set_num_threads(4)
 torch.manual_seed(31)
 
 def idx(name,digest,offset):
     file=CACHE/(name+'.gz')
+    if fashion:
+        digest=FASHION_MD5[name]
     if not file.exists():
-        urllib.request.urlretrieve('https://storage.googleapis.com/cvdf-datasets/mnist/'+file.name,file)
+        base='tensorflow/tf-keras-datasets/' if fashion else 'cvdf-datasets/mnist/'
+        with urllib.request.urlopen('https://storage.googleapis.com/'+base+file.name,timeout=60) as r:
+            raw=r.read()
+        if hashlib.md5(raw).hexdigest()!=digest:
+            raise ValueError('checksum mismatch '+file.name)
+        file.write_bytes(raw)
     raw=file.read_bytes()
-    assert hashlib.md5(raw).hexdigest()==digest
+    if hashlib.md5(raw).hexdigest()!=digest:
+        raise ValueError('invalid cached file '+str(file))
     return torch.frombuffer(bytearray(gzip.decompress(raw)[offset:]),dtype=torch.uint8)
 
 x=idx('train-images-idx3-ubyte','f68b3c2dcbeaaa9fbdd348bbdeb94873',16).view(-1,1,28,28).float()/255
@@ -36,8 +56,8 @@ for epoch in range(5):
 
 with torch.no_grad():
     q=(test*127).round()
-    (HERE/'input.bin').write_bytes(q[0].byte().numpy().tobytes())
-    (HERE/'second.bin').write_bytes(q[1].byte().numpy().tobytes())
+    (ASSETS/'input.bin').write_bytes(q[0].byte().numpy().tobytes())
+    (ASSETS/'second.bin').write_bytes(q[1].byte().numpy().tobytes())
     packed=bytearray()
     scale=127
     for layer,target in zip([net[0],net[3],net[7]],[32,8,None]):
@@ -56,7 +76,7 @@ with torch.no_grad():
             w=weight.view(10,16,5,5).permute(2,3,1,0)
         packed+=w.to(torch.int8).contiguous().numpy().tobytes()
         packed+=bias.numpy().astype('<i4').tobytes()+struct.pack('<I',shift)
-    (HERE/'model.bin').write_bytes(packed)
+    (ASSETS/'model.bin').write_bytes(packed)
     for name,values in [('float',torch.cat([net(batch) for batch in test.split(128)])),('int8',q)]:
         print(name,int((values.argmax(1)==labels).sum()),len(labels))
     print('sample 0',int(labels[0]),q[0].tolist(),len(packed))

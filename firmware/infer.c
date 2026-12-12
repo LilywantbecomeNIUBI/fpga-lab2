@@ -8,6 +8,15 @@ typedef signed char I8;
 #define POOL BUF(SOC_ACT1_BASE+5504)
 #define SCORES ((volatile int *)SOC_REG_LOGITS)
 #define TIME REG(SOC_REG_CPU_CYCLES)
+#ifdef FAST
+typedef U Word __attribute__((may_alias));
+static inline U max4(U a,U b) {
+    U result;
+    __asm__(".insn r %3, 0, 0, %0, %1, %2"
+            : "=r"(result) : "r"(a),"r"(b),"i"(SOC_INSN_MAX4));
+    return result;
+}
+#endif
 
 static void fail(void) {
     REG(SOC_REG_RESULT)=~0u;
@@ -33,13 +42,37 @@ static void layer(I8 *input,U width,U channels,U n,U weights,U rows_per_batch) {
     I8 *out=CONV;
     while (remaining) {
         U m=remaining<rows_per_batch ? remaining : rows_per_batch;
+#ifdef FAST
+        U next=0;
+        // Two adjacent patches fit in the 8 KiB below the constant section.
+        // The second transfer runs while the first tile group consumes A0.
+        if (!software) next=remaining-m<rows_per_batch ? remaining-m : rows_per_batch;
+#endif
         I8 *dst=PATCH;
+#ifdef FAST
+        for(U r=0;r<m+next;r++) {
+#else
         for(U r=0;r<m;r++) {
+#endif
             I8 *p=input+(row*width+col)*channels;
-            for(U h=0;h<side;h++,p+=width*channels)
+            for(U h=0;h<side;h++,p+=width*channels) {
+#ifdef FAST
+                if (!software && channels%4==0) {
+                    for(U j=0;j<side*channels;j+=4) {
+                        *(Word *)dst=*(Word *)(p+j);
+                        dst+=4;
+                    }
+                    continue;
+                }
+#endif
                 for(U j=0;j<side*channels;j++) *dst++=p[j];
+            }
             if (++col==width_out) {row++;col=0;}
         }
+#ifdef FAST
+        for(U alt=0;alt<=(next!=0);alt++) {
+            if(alt) m=next;
+#endif
         volatile int *result=(volatile int *)SOC_C_BASE;
         if (software) {
             result=(volatile int *)(SOC_DMEM_BASE+4096);
@@ -51,11 +84,26 @@ static void layer(I8 *input,U width,U channels,U n,U weights,U rows_per_batch) {
             }
             REG(SOC_REG_KERNEL)+=TIME-begin;
         } else {
-            copy_in(SOC_DMEM_BASE,SOC_A_BASE,m*k);
+#ifdef FAST
+            if(!alt) {
+                REG(SOC_REG_DMA_BANK)=0;
+#endif
+                copy_in(SOC_DMEM_BASE,SOC_A_BASE,m*k);
+#ifdef FAST
+            }
+#endif
             REG(SOC_REG_M)=m;
             REG(SOC_REG_K)=k;
             REG(SOC_REG_N)=n;
+#ifndef FAST
             REG(SOC_REG_CTRL)=SOC_CTRL_START;
+#else
+            REG(SOC_REG_CTRL)=SOC_CTRL_START | (alt ? SOC_CTRL_ALT : 0);
+            if(!alt && next) {
+                REG(SOC_REG_DMA_BANK)=1;
+                copy_in(SOC_DMEM_BASE+m*k,SOC_A_BASE,next*k);
+            }
+#endif
             while(REG(SOC_REG_STATUS)&1) {}
             if(REG(SOC_REG_STATUS)!=2) fail();
         }
@@ -68,9 +116,26 @@ static void layer(I8 *input,U width,U channels,U n,U weights,U rows_per_batch) {
             }
         }
         remaining-=m;
+#ifdef FAST
+        }
+#endif
     }
     if(fc) return;
     out=POOL;
+#ifdef FAST
+    if (!software) {
+        for(U i=0;i+1<width_out;i+=2) for(U j=0;j+1<width_out;j+=2)
+            for(U h=0;h<n;h+=4) {
+                I8 *p=CONV+(i*width_out+j)*n+h;
+                U a=max4(*(Word *)p,*(Word *)(p+n));
+                p+=width_out*n;
+                U b=max4(*(Word *)p,*(Word *)(p+n));
+                *(Word *)out=max4(a,b);
+                out+=4;
+            }
+        return;
+    }
+#endif
     for(U i=0;i+1<width_out;i+=2) for(U j=0;j+1<width_out;j+=2)
         for(U h=0;h<n;h++) {
             I8 *p=CONV+(i*width_out+j)*n+h;

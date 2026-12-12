@@ -2,3 +2,8 @@
 __pycache__/
 out/
 *.vvp
+*.py[cod]
+.pytest_cache/
+.Xil/
+vivado*.jou
+vivado*.log

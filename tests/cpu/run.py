@@ -23,10 +23,10 @@ def execute(args, cwd):
 
 SYNC = os.environ.get("SYNC_IMEM","1") == "1"
 
-def compile_sim(work):
+def compile_sim(work,custom=0):
     shutil.copyfile(ROOT / 'rtl/cpu/rv32_core.v', work / 'rv32_core.v')
     shutil.copyfile(HERE / 'tb_cpu.sv', work / 'tb_cpu.sv')
-    execute(['iverilog','-g2012','-s','tb_cpu',f'-Ptb_cpu.SYNC={int(SYNC)}','-o','cpu.vvp','rv32_core.v','tb_cpu.sv'], work)
+    execute(['iverilog','-g2012','-s','tb_cpu',f'-Ptb_cpu.CUSTOM={custom}',f'-Ptb_cpu.SYNC={int(SYNC)}','-o','cpu.vvp','rv32_core.v','tb_cpu.sv'], work)
 
 
 def assemble(src, work, zig, isa):

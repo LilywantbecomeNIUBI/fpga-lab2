@@ -1,5 +1,6 @@
 `timescale 1ns/1ps
-module serial_tb #(parameter GAP_BITS=60);
+`include "soc.vh"
+module serial_tb #(parameter GAP_BITS=60,SIDE=4,PACKED=0, FAST=0);
   reg clk=0, rst_n=0, rx=1;
   wire tx;
   wire [7:0] led;
@@ -8,10 +9,10 @@ module serial_tb #(parameter GAP_BITS=60);
   // The course wrapper does not propagate its baud to the physical interface.
   defparam dut.platform.rmfp_io_ctrl_inst.UART_BPS = 5000000;
   localparam T=200;
-  ego1_soc #(.BAUD(5000000)) dut(clk,rst_n,rx,tx,led);
+  ego1_soc #(.SIDE(SIDE),.PACKED(PACKED),.FAST(FAST),.BAUD(5000000)) dut(clk,rst_n,rx,tx,led);
 `else
   localparam T=100;
-  soc_uart #(.CLKS_PER_BIT(10),.TX_GAP(0)) endpoint(clk,rst_n,rx,tx,led,);
+  soc_uart #(.SIDE(SIDE),.PACKED(PACKED),.FAST(FAST),.CLKS_PER_BIT(10),.TX_GAP(0)) endpoint(clk,rst_n,rx,tx,led,);
 `endif
   task send;
     input [7:0] d;
@@ -41,6 +42,21 @@ module serial_tb #(parameter GAP_BITS=60);
     fd=$fopen("requests.txt","r");
     if(!fd) $fatal(1,"no requests");
     #270; rst_n=1; #(20*T);
+`ifdef SOC_PANEL
+    // Hold start, verify edge trigger and exercise reset before the UART job.
+    send(8'hca);send(1);send(8'h80);send(0); #(40*T);
+    if(dut.endpoint.running!==1) $fatal(1,"button start");
+    send(8'hca);send(1);send(0);send(0);
+    send(8'hca);send(1);send(8'h80);send(1); #(40*T);
+    if(dut.endpoint.running!==0) $fatal(1,"button reset");
+    send(8'hca);send(1);send(0);send(1); #(40*T);
+    send(8'hca);send(0);send(8'h80);send(0);
+    send(8'hca);send(2);send(8'h80);send(0); #(40*T);
+    if(!dut.endpoint.running || dut.endpoint.machine.mode!==1) $fatal(1,"keypad mode");
+    send(8'hca);send(2);send(0);send(0);
+    send(8'hca);send(1);send(8'h80);send(1);
+    send(8'hca);send(1);send(0);send(1); #(40*T);
+`endif
     r=$fscanf(fd,"%d %h",len,req);
     while(r==2) begin
       fork : watchdog
@@ -85,6 +101,11 @@ module serial_tb #(parameter GAP_BITS=60);
       #(20*T);
       r=$fscanf(fd,"%d %h",len,req);
     end
+`ifdef SOC_PANEL
+    if(dut.digit!==1 || (led==9 && dut.segments!==8'h6f) || (led==7 && dut.segments!==7))
+        $fatal(1,"segment output");
+    $display("PASS panel");
+`endif
     $finish;
   end
 endmodule

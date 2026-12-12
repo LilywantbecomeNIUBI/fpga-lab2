@@ -1,4 +1,4 @@
-"""Phase 3 firmware, RTL regression and EGO1 implementation."""
+"""CNN firmware, RTL regression and EGO1 implementation for phases 3 and 4."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from subprocess import run
@@ -10,10 +10,13 @@ from cnn.reference import infer
 TARGET=OUT/'soc'
 ZIG=ROOT/'.venv/Lib/site-packages/ziglang/zig.exe'
 
-def firmware(w):
+def firmware(w,assets=ROOT/'cnn',fast=False,text=False):
     for f in ['firmware/infer.c','firmware/start.S','firmware/soc.ld','generated/soc.h']:
         shutil.copy(ROOT/f,w)
-    run([ZIG,'cc','-target','riscv32-freestanding','-mcpu=generic_rv32+m',
+    if text:
+        from tiny.reference import inference
+        shutil.copy(ROOT/'firmware/tiny.c',w/'infer.c')
+    run([ZIG,'cc',*(['-DFAST'] if fast else []),'-target','riscv32-freestanding','-mcpu=generic_rv32+m',
          '-O2','-fwrapv','-ffreestanding','-fno-pic','-fno-jump-tables','-nostdlib',
          '-Wl,-T,soc.ld','start.S','infer.c','-o','fw.elf'],cwd=w,check=True)
     run([ZIG,'objcopy','-O','binary','fw.elf','fw.bin'],cwd=w,check=True)
@@ -21,9 +24,12 @@ def firmware(w):
     assert len(fw)<=0x7000
     image=bytearray(65536)
     image[:len(fw)]=fw
-    model=(ROOT/'cnn/model.bin').read_bytes()
-    sample=(ROOT/'cnn/input.bin').read_bytes()
-    _,scores=infer(model,sample)
+    model=(assets/'model.bin').read_bytes()
+    sample=(assets/'input.bin').read_bytes()
+    if text:
+        scores=inference(model,sample)
+    else:
+        _,scores=infer(model,sample)
     image[s.MODEL_BASE:s.MODEL_BASE+len(model)]=model
     image[s.ACT0_BASE:s.ACT0_BASE+len(sample)]=sample
     for name,data in [('imem',image[:s.IMEM_BYTES]),('ram',image)]:
@@ -31,11 +37,15 @@ def firmware(w):
     print('firmware image',len(fw),'bytes, expected',scores,flush=True)
     return scores
 
-def prepare(w):
+def prepare(w,panel=False):
     stage(w,True)
     (w/'rtl/ego1_gemm.v').unlink()
-    for f in [*ROOT.glob('rtl/soc/*.v'),ROOT/'rtl/cpu/rv32_core.v',ROOT/'board/ego1_soc.v']:
+    for f in [*ROOT.glob('rtl/soc/*.v'),ROOT/'rtl/packed_mul.v',ROOT/'rtl/cpu/rv32_core.v',ROOT/'board/ego1_soc.v']:
         shutil.copy(f,w/'rtl')
+    if panel:
+        shutil.copy(ROOT/'board/soc_panel.v',w/'rtl')
+        with (w/'generated/soc.vh').open('a') as f:
+            f.write('\n`define SOC_PANEL\n')
     shutil.copy(ROOT/'board/soc.tcl',w)
     with (w/'ego1.xdc').open('a') as f:
         f.write('\ncreate_generated_clock -name soc_clk -source [get_ports clk] -divide_by 2 [get_pins divider_buf/O]\n')
@@ -43,14 +53,16 @@ def prepare(w):
     shutil.copy(ROOT/'tests/soc/run.v',w)
     shutil.copy(ROOT/'tests/soc/dma.v',w)
 
-def simulate(w,scores,board,software=False):
+def simulate(w,scores,board,software=False,side=4,packed=False,fast=False):
     from infer import plan,verify
     paths=[str(p.relative_to(w)) for p in sorted((w/'rtl').glob('*.v'))]
     flags=['iverilog','-g2005','-Igenerated','-o','sim']
+    top='serial_tb' if board else 'tb'
+    flags+=[f'-P{top}.SIDE={side}',f'-P{top}.PACKED={int(packed)}',f'-P{top}.FAST={int(fast)}']
     if board:
         paths.extend(str(p.relative_to(w)) for p in sorted((w/'ip').glob('*.*v')))
         run(flags+['-DBOARD','-DSIMULATION','-s','serial_tb',*paths,'serial.v'],cwd=w,check=True)
-        rows=plan()
+        rows=plan(pmu=True)
         (w/'requests.txt').write_text(''.join(f'{len(r)} {r.hex()}\n' for _,r in rows))
     else:
         run(flags+['-s','tb',*paths,'run.v'],cwd=w,check=True)
@@ -62,7 +74,9 @@ def simulate(w,scores,board,software=False):
     lines=path.read_text().splitlines()
     if board:
         data=bytes.fromhex(''.join(x[3:] for x in lines if x.startswith('RX ')))
-        print('PASS platform',verify(rows,data,scores,0),flush=True)
+        result=verify(rows,data,scores,0)
+        assert result['CONFIG']==side+(packed<<8)+(fast<<9),result
+        print('PASS platform',result,flush=True)
     else:
         values=[int(x.split()[1]) for x in lines if x.startswith('score ')]
         assert scores==values,values
@@ -71,9 +85,9 @@ def simulate(w,scores,board,software=False):
         assert int(stats[3])==(0 if software else 192064)
         print('PASS',name,stats,flush=True)
 
-def build(w):
+def build(w,side,packed,fast):
     with (TARGET/'build.log').open('wb') as log:
-        proc=run([VIVADO,'-mode','batch','-source','soc.tcl','-nojournal','-nolog'],
+        proc=run([VIVADO,'-mode','batch','-source','soc.tcl','-nojournal','-nolog','-tclargs',f'SIDE={side} PACKED={int(packed)} FAST={int(fast)}'],
                  cwd=w,stdout=log,stderr=-2)
     for rpt in w.glob('*.rpt'): shutil.copy(rpt,TARGET)
     proc.check_returncode()
@@ -86,16 +100,29 @@ if __name__=='__main__':
     parser.add_argument('--board',action='store_true')
     parser.add_argument('--cpu',action='store_true')
     parser.add_argument('--build',action='store_true')
+    parser.add_argument('--side',type=int,choices=[4,8],default=s.PE_SIDE)
+    parser.add_argument('--packed',action='store_true')
+    parser.add_argument('--fashion',action='store_true')
+    parser.add_argument('--fast',action='store_true',help='ping-pong DMA and SIMD max pooling')
+    parser.add_argument('--panel',action='store_true',help='add course buttons, keypad and 7-segment display')
     args=parser.parse_args()
+    if args.panel:
+        args.board=True
+    assets=ROOT/'cnn'
+    if args.fashion: assets=assets/'fashion'
+    if args.side!=s.PE_SIDE or args.packed or args.fashion or args.fast or args.panel:
+        name=f'soc{args.side}'+('_packed' if args.packed else '')+('_fast' if args.fast else '')+('_fashion' if args.fashion else '')
+        TARGET=OUT/(name+('_panel' if args.panel else ''))
+    print('target',TARGET,flush=True)
     TARGET.mkdir(exist_ok=True,parents=True)
     with TemporaryDirectory() as tmp:
         w=Path(tmp)
-        prepare(w)
-        scores=firmware(w)
+        prepare(w,args.panel)
+        scores=firmware(w,assets,args.fast)
         for name in ['fw.elf','fw.bin','imem.hex','ram.hex']:
             shutil.copy(w/name,TARGET)
         run(['iverilog','-g2012','-Igenerated','-o','dma','rtl/copy_dma.v','dma.v'],cwd=w,check=True)
         run(['vvp','dma'],cwd=w,check=True)
-        simulate(w,scores,args.board or args.build)
-        if args.cpu: simulate(w,scores,False,True)
-        if args.build: build(w)
+        simulate(w,scores,args.board or args.build,False,args.side,args.packed,args.fast)
+        if args.cpu: simulate(w,scores,False,True,args.side,args.packed,args.fast)
+        if args.build: build(w,args.side,args.packed,args.fast)

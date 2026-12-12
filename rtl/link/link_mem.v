@@ -1,14 +1,14 @@
-// Two true dual-port copies per operand. While idle the host owns
+// One true dual-port copy per lane pair per operand. While idle the host owns
 // the even ports. Disable odd reads during writes to avoid collisions.
 `timescale 1ns/1ps
-module link_operands(
+module link_operands #(parameter SIDE=4) (
     input wire clk, input wire host_write, input wire host_read,
     input wire [9:0] host_index, input wire [31:0] host_data,
     output wire [31:0] host_q,
-    input wire [47:0] lane_addr, output wire [31:0] lane_data
+    input wire [12*SIDE-1:0] lane_addr, output wire [8*SIDE-1:0] lane_data
 );
     genvar pair;
-    generate for (pair=0; pair<2; pair=pair+1) begin: banks
+    generate for (pair=0; pair<SIDE/2; pair=pair+1) begin: banks
         wire [11:0] even = lane_addr[pair*24+:12];
         wire [11:0] odd = lane_addr[pair*24+12+:12];
         wire [9:0] index_a = host_write || host_read ? host_index : even[11:2];

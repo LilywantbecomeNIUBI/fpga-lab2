@@ -1,5 +1,5 @@
 `timescale 1ns/1ps
-module os_mesh #(parameter SIDE=4) (
+module os_mesh #(parameter SIDE=4, PACKED=0) (
     input wire clk, rst_n, clear,
     input wire [8*SIDE-1:0] a_data, b_data,
     input wire [SIDE-1:0] a_valid, b_valid,
@@ -19,21 +19,34 @@ module os_mesh #(parameter SIDE=4) (
             os_skew #(.DELAY(r)) skew_a (
                 clk, rst_n, clear, a_data[8*r+:8], a_valid[r], h[EDGE], hv[EDGE]
             );
-            os_skew #(.DELAY(r)) skew_b (
+            os_skew #(.DELAY(PACKED ? r/2 : r)) skew_b (
                 clk, rst_n, clear, b_data[8*r+:8], b_valid[r], v[EDGE], vv[EDGE]
             );
             for (c=0; c<SIDE; c=c+1) begin : cells
                 localparam HOP = EDGE+c;
                 localparam DROP = c*(SIDE+1)+r;
                 localparam P = r*SIDE+c;
-                os_pe pe (
-                    .clk(clk), .rst_n(rst_n), .clear(clear),
-                    .west(h[HOP]), .north(v[DROP]),
-                    .west_valid(hv[HOP]), .north_valid(vv[DROP]),
-                    .east(h[HOP+1]), .south(v[DROP+1]),
-                    .east_valid(hv[HOP+1]), .south_valid(vv[DROP+1]),
-                    .acc(sums[32*P+:32]), .commit(commit[P])
-                );
+                if (PACKED && c%2==0) begin : dual
+                    // Both columns meet the same K at this hop. B travels down
+                    // independently, A advances one pair per cycle.
+                    localparam NEXT = DROP+SIDE+1;
+                    os_pair pair_pe (
+                        clk,rst_n,clear,h[HOP],v[DROP],v[NEXT],
+                        hv[HOP],vv[DROP],vv[NEXT],
+                        h[HOP+2],v[DROP+1],v[NEXT+1],
+                        hv[HOP+2],vv[DROP+1],vv[NEXT+1],
+                        sums[32*P+:64],commit[P+:2]
+                    );
+                end else if (!PACKED) begin : single
+                    os_pe pe (
+                        .clk(clk), .rst_n(rst_n), .clear(clear),
+                        .west(h[HOP]), .north(v[DROP]),
+                        .west_valid(hv[HOP]), .north_valid(vv[DROP]),
+                        .east(h[HOP+1]), .south(v[DROP+1]),
+                        .east_valid(hv[HOP+1]), .south_valid(vv[DROP+1]),
+                        .acc(sums[32*P+:32]), .commit(commit[P])
+                    );
+                end
             end
 
             // Count actual MACs, including those committed while draining.

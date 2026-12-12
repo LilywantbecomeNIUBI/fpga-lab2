@@ -1,7 +1,7 @@
 // Testbench-only unified memory. 0xfffffff0 and 0xfffffff4 are test exits
 // and IRQ control, never synthesized into the core or SoC.
 `timescale 1ns/1ps
-module tb_cpu #(parameter SYNC=1);
+module tb_cpu #(parameter SYNC=1, CUSTOM=0);
     reg clk=0, rst_n=0, irq=0;
     always #5 clk=~clk;
     reg [31:0] mem[0:16383];
@@ -16,7 +16,7 @@ module tb_cpu #(parameter SYNC=1);
     reg [31:0] imem_q;
     always @(posedge clk) if (fetch) imem_q <= mem[pc[15:2]];
     initial if (SYNC != $test$plusargs("sync_imem")) $fatal(1,"IMEM profile mismatch");
-    rv32_core #(.SYNC_IMEM(SYNC)) dut(.imem_en(fetch),.clk(clk),.rst_n(rst_n),.irq(irq),.imem_addr(pc),
+    rv32_core #(.SYNC_IMEM(SYNC),.MAX4_OPCODE(CUSTOM)) dut(.imem_en(fetch),.clk(clk),.rst_n(rst_n),.irq(irq),.imem_addr(pc),
                   .imem_rdata(SYNC ? imem_q : mem[pc[15:2]]),.dmem_valid(valid),.dmem_addr(addr),
                   .dmem_wdata(wdata),.dmem_wstrb(we),.dmem_ready(ready),
                   .dmem_rdata(dr),.trace_valid(retire),.trace_pc(tpc),
