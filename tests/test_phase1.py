@@ -78,8 +78,8 @@ class Interface(unittest.TestCase):
         need, sizes, blocks, total = budget.plan()
         self.assertEqual((need['MODEL'], need['ACT1']), (5632,5408))
         self.assertEqual(sum(sizes.values()), 81920)
-        self.assertEqual(total[-1], 29)
-        self.assertEqual(blocks['C'], 4)
+        self.assertEqual(total[-1], 22)
+        self.assertEqual([blocks[k] for k in 'ABC'], [2,2,1])
 
 
 class Uart(unittest.TestCase):

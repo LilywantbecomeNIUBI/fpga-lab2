@@ -1,4 +1,4 @@
-// Fixed 8 byte frames. Drop bad UART stops, timeouts and CRC failures silently.
+// Fixed 8 byte headers, optional staged BURST body. Drop bad UART stops, timeouts and CRC failures silently.
 // Stop-and-wait: at most one outstanding request. The peer retries on timeout.
 `timescale 1ns/1ps
 `include "soc.vh"
@@ -6,6 +6,8 @@ module app_frame #(parameter integer GAP_CLOCKS = `SOC_CLK_HZ / 10)(
     input wire clk, input wire rst_n,
     input wire [7:0] rx_byte, input wire rx_valid, input wire rx_error,
     output wire [7:0] tx_byte, output wire tx_valid, input wire tx_ready,
+    input wire [4:0] burst_index, output wire [31:0] burst_word,
+    input wire burst_commit, output reg burst_same,
     output reg [47:0] request, output reg request_valid,
     input wire [47:0] response, input wire response_valid
 );
@@ -23,6 +25,15 @@ module app_frame #(parameter integer GAP_CLOCKS = `SOC_CLK_HZ / 10)(
         end
     endfunction
 
+    // A body is opaque until its CRC passes. Remember the previous
+    // accepted body separately so that retry identity is byte-exact.
+    reg [31:0] staging [0:31], previous [0:31];
+    reg [23:0] partial;
+    reg [7:0] pos;
+    reg body, discard;
+    assign burst_word = staging[burst_index];
+    always @(posedge clk)
+        if (burst_commit) previous[burst_index] <= burst_word;
     reg [2:0] count;
     reg [31:0] gap;
     reg [7:0] rx_crc;
@@ -30,6 +41,10 @@ module app_frame #(parameter integer GAP_CLOCKS = `SOC_CLK_HZ / 10)(
     always @(posedge clk) begin
         request_valid <= 0;
         if (!rst_n || rx_error) begin
+            body <= 0;
+            discard <= rst_n && (body || discard);
+            pos <= 0;
+            burst_same <= 0;
             count <= 0;
             gap <= 0;
             rx_crc <= 0;
@@ -37,14 +52,40 @@ module app_frame #(parameter integer GAP_CLOCKS = `SOC_CLK_HZ / 10)(
             request <= 0;
         end else if (rx_valid) begin
             gap <= 0;
-            if (count == 0) begin
+            if (discard) begin
+                // Ignore malformed packets until an inter-frame timeout.
+            end else if (body) begin
+                if (pos == {payload[21:16],2'b00}) begin
+                    body <= 0;
+                    if (rx_crc == rx_byte && !tx_valid && tx_ready) begin
+                        request <= payload;
+                        request_valid <= 1;
+                    end
+                end else begin
+                    partial <= {rx_byte,partial[23:8]};
+                    rx_crc <= crc8(rx_crc,rx_byte);
+                    pos <= pos + 1'b1;
+                    if (pos[1:0] == 3) begin
+                        staging[pos[6:2]] <= {rx_byte,partial};
+                        if (previous[pos[6:2]] != {rx_byte,partial}) burst_same <= 0;
+                    end
+                end
+            end else if (count == 0) begin
                 if (rx_byte == SYNC) begin
                     rx_crc <= crc8(0,SYNC);
                     count <= 1;
                 end
             end else if (count == 7) begin
                 count <= 0;
-                if (rx_crc == rx_byte && !tx_valid && tx_ready) begin
+                if (payload[15:8] == `SOC_CMD_BURST) begin
+                    if (rx_crc == rx_byte && payload[47:16] != 0 &&
+                        payload[47:16] <= `SOC_BURST_WORDS) begin
+                        pos <= 0;
+                        body <= 1;
+                        burst_same <= 1;
+                        rx_crc <= 0;
+                    end else discard <= 1;
+                end else if (rx_crc == rx_byte && !tx_valid && tx_ready) begin
                     request <= payload;
                     request_valid <= 1;
                 end
@@ -53,10 +94,12 @@ module app_frame #(parameter integer GAP_CLOCKS = `SOC_CLK_HZ / 10)(
                 payload <= {rx_byte, payload[47:8]};
                 rx_crc <= crc8(rx_crc,rx_byte);
             end
-        end else if (count != 0) begin
-            if (gap == GAP_CLOCKS - 1)
+        end else if (count != 0 || body || discard) begin
+            if (gap == GAP_CLOCKS - 1) begin
                 count <= 0;
-            else
+                body <= 0;
+                discard <= 0;
+            end else
                 gap <= gap + 1'b1;
         end
     end

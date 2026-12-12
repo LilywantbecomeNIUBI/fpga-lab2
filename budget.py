@@ -4,7 +4,7 @@ from generated import soc as s
 
 # Initial allocation caps for 4x4, to be checked against Vivado hierarchy.
 # (LUT, FF, DSP48E1)
-LIMITS = dict(cpu=(5000, 8000, 4), array=(4000, 8000, s.PE_SIDE**2),
+LIMITS = dict(cpu=(5000, 8000, 4), array=(4000, 8000, s.PE_SIDE**2+1),
               memory_dma=(3500, 6500, 0), uart_platform=(2500, 5500, 0),
               pmu_other=(1500, 3000, 0))
 DEVICE = (20800, 41600, 90, 50)
@@ -27,8 +27,9 @@ def plan():
     # 1024 x 32 bits per RAMB36, ignore parity. Reserve whole blocks per bank.
     blocks = {}
     for name, size in sizes.items():
-        banks = s.PE_SIDE if name in ('A','B','C') else 1
-        blocks[name] = banks * ceil(size / (4096 * banks))
+        # Each replicated operand memory provides two independent reads.
+        copies = ceil(s.PE_SIDE/2) if name in ('A','B') else 1
+        blocks[name] = copies * ceil(size / 4096)
     total = tuple(map(sum, zip(*LIMITS.values()))) + (sum(blocks.values()),)
     if any(x > cap for x, cap in zip(total, DEVICE)):
         raise ValueError(f'over budget: {total} vs {DEVICE}')

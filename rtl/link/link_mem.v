@@ -1,6 +1,5 @@
-// Broadcast host writes to 4 identical synchronous memories. Each lane has
-// an independent byte read address, so arbitrary row strides cannot conflict.
-// When idle the host may read back a full word through bank zero.
+// Two true dual-port copies per operand. While idle the host owns
+// the even ports. Disable odd reads during writes to avoid collisions.
 `timescale 1ns/1ps
 module link_operands(
     input wire clk, input wire host_write, input wire host_read,
@@ -8,21 +7,29 @@ module link_operands(
     output wire [31:0] host_q,
     input wire [47:0] lane_addr, output wire [31:0] lane_data
 );
-    genvar lane;
-    generate for (lane=0; lane<4; lane=lane+1) begin: banks
-        wire [11:0] addr = lane_addr[lane*12+:12];
-        wire [9:0] rd_idx = (lane==0 && host_read) ? host_index : addr[11:2];
+    genvar pair;
+    generate for (pair=0; pair<2; pair=pair+1) begin: banks
+        wire [11:0] even = lane_addr[pair*24+:12];
+        wire [11:0] odd = lane_addr[pair*24+12+:12];
+        wire [9:0] index_a = host_write || host_read ? host_index : even[11:2];
         (* ram_style = "block" *) reg [31:0] mem [0:1023];
-        reg [31:0] q;
-        reg [1:0] offset;
+        reg [31:0] qa, qb;
+        reg [1:0] off_a, off_b;
         always @(posedge clk) begin
             if (host_write)
-                mem[host_index] <= host_data;
-            q <= mem[rd_idx];
-            offset <= addr[1:0];
+                mem[index_a] <= host_data;
+            else
+                qa <= mem[index_a];
+            off_a <= even[1:0];
         end
-        assign lane_data[lane*8+:8] = q[offset*8+:8];
-        if (lane==0) assign host_q = q;
+        always @(posedge clk) begin
+            if (!host_write)
+                qb <= mem[odd[11:2]];
+            off_b <= odd[1:0];
+        end
+        assign lane_data[pair*16+:8] = qa[off_a*8+:8];
+        assign lane_data[pair*16+8+:8] = qb[off_b*8+:8];
+        if (pair==0) assign host_q = qa;
     end endgenerate
 endmodule
 

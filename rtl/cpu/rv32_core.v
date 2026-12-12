@@ -1,11 +1,13 @@
 // Five-stage, single-issue RV32I + Zmmul. The only outstanding transaction
 // is in MEM. EX resolves all redirects and exceptions, before younger stores.
 module rv32_core #(
+    parameter SYNC_IMEM = 1,
     parameter [31:0] RESET_PC = 32'h00000000,
     parameter [31:0] TRAP_PC = 32'h00000100
 ) (
     input wire clk, rst_n, irq,
     output wire [31:0] imem_addr,
+    output wire imem_en,
     input wire [31:0] imem_rdata,
     output wire dmem_valid,
     output wire [31:0] dmem_addr, dmem_wdata,
@@ -22,7 +24,8 @@ module rv32_core #(
                      BRANCH=7'h63, MISC=7'h0f, SYSTEM=7'h73;
 
     // IF, ID, EX, MEM, WB pipeline registers
-    reg [31:0] pc;
+    reg [31:0] pc, if_pc;
+    reg if_valid;
     reg dv, xv, mv, wv;
     reg [31:0] dpc, xpc, mpc, wpc, di, xi, mi, wi;
     reg [31:0] xa, xb, mresult, mstore, wresult;
@@ -73,21 +76,25 @@ module rv32_core #(
                         mi[13:12]==1 ? (4'b0011 << mresult[1:0]) : 4'b1111;
     wire mem_wait = dmem_valid && !dmem_ready;
 
-    // EX: younger producer takes priority. Load-use has an explicit bubble
-    // so that the load bypass comes from WB, not combinational memory.
-    wire [31:0] a = (mv && mrd!=0 && mrd==rs1) ? mresult :
-                    (wv && wrd!=0 && wrd==rs1) ? wresult : xa;
-    wire [31:0] b = (mv && mrd!=0 && mrd==rs2) ? mresult :
-                    (wv && wrd!=0 && wrd==rs2) ? wresult : xb;
+    // Predict next MEM/WB matches in ID. A load-use bubble shifts
+    // the producer to WB. The younger producer wins on a double hit.
+    reg [1:0] fwd_a, fwd_b;
+    wire [31:0] a = fwd_a[1] ? mresult : fwd_a[0] ? wresult : xa;
+    wire [31:0] b = fwd_b[1] ? mresult : fwd_b[0] ? wresult : xb;
     wire [31:0] ii={{20{xi[31]}},xi[31:20]};
     wire [31:0] si={{20{xi[31]}},xi[31:25],xi[11:7]};
-    wire [31:0] bi={{19{xi[31]}},xi[31],xi[7],xi[30:25],xi[11:8],1'b0};
-    wire [31:0] ji={{11{xi[31]}},xi[31],xi[19:12],xi[20],xi[30:21],1'b0};
+    wire [31:0] dbi={{19{di[31]}},di[31],di[7],di[30:25],di[11:8],1'b0};
+    wire [31:0] dji={{11{di[31]}},di[31],di[19:12],di[20],di[30:21],1'b0};
+    reg [31:0] direct_target;
     wire [31:0] ui={xi[31:12],12'b0};
     wire [31:0] rhs = op==IMM ? ii : b;
+    wire [32:0] diff = {1'b0,a} - {1'b0,rhs};
+    wire ltu = diff[32];
+    wire lt = (a[31] ^ rhs[31]) ? a[31] : ltu;
+    wire [1:0] addr_lo = a[1:0] + (op==STORE ? si[1:0] : ii[1:0]);
     wire [31:0] address = a + (op==STORE ? si : ii);
-    wire misaligned = (f3[1:0]==2 && |address[1:0]) ||
-                      (f3[1:0]==1 && address[0]);
+    wire misaligned = (f3[1:0]==2 && |addr_lo) ||
+                      (f3[1:0]==1 && addr_lo[0]);
 
     // Multicycle Zmmul. Sign-extend each operand independently. Only the
     // low 64 bits are observable, including for unsigned x unsigned.
@@ -149,7 +156,7 @@ module rv32_core #(
     reg illegal, take, fault, reg_write, mret, csr_write;
     always @* begin
         result=0;
-        target=xpc+bi;
+        target=direct_target;
         illegal=0;
         take=0;
         cause=0;
@@ -162,7 +169,7 @@ module rv32_core #(
             LUI: result=ui;
             AUIPC: result=xpc+ui;
             JAL, JALR: begin
-                target = op==JAL ? xpc+ji : {address[31:1],1'b0};
+                target = op==JAL ? direct_target : {address[31:1],1'b0};
                 result=xpc+4;
                 take=1;
                 illegal=op==JALR && f3!=0;
@@ -172,10 +179,10 @@ module rv32_core #(
                 case (f3)
                     0: take=a==b;
                     1: take=a!=b;
-                    4: take=$signed(a)<$signed(b);
-                    5: take=$signed(a)>=$signed(b);
-                    6: take=a<b;
-                    7: take=a>=b;
+                    4: take=lt;
+                    5: take=!lt;
+                    6: take=ltu;
+                    7: take=!ltu;
                     default: illegal=1;
                 endcase
             end
@@ -195,10 +202,10 @@ module rv32_core #(
                         illegal=f7!=0 && !(f7==7'h20 &&
                                             (f3==5 || (op==OP && f3==0)));
                     case (f3)
-                        0: result=op==OP && xi[30] ? a-b : a+rhs;
+                        0: result=op==OP && xi[30] ? diff[31:0] : a+rhs;
                         1: result=a<<rhs[4:0];
-                        2: result={31'b0,$signed(a)<$signed(rhs)};
-                        3: result={31'b0,a<rhs};
+                        2: result={31'b0,lt};
+                        3: result={31'b0,ltu};
                         4: result=a^rhs;
                         5: begin
                             if (xi[30]) result=$signed(a)>>>rhs[4:0];
@@ -232,7 +239,7 @@ module rv32_core #(
             end
             default: illegal=1;
         endcase
-        if (take && |target[1:0]) begin
+        if (take && (op==JALR ? addr_lo[1] : target[1])) begin
             fault=1;
             cause=0;
             bad_value=target;
@@ -244,6 +251,9 @@ module rv32_core #(
         end
     end
 
+    // Hold instruction BRAM output and matching PC across stalls.
+    wire advance = !mem_wait && !mul_wait && !load_use;
+    assign imem_en = rst_n && advance;
     wire trap=xv && !mem_wait && (interrupt || fault);
     wire accept=xv && !mem_wait && !mul_wait && !trap;
     always @(posedge clk) begin
@@ -291,6 +301,7 @@ module rv32_core #(
     always @(posedge clk) begin
         if (!rst_n) begin
             pc<=RESET_PC;
+            if_valid<=0;
             dv<=0;
             xv<=0;
             mv<=0;
@@ -313,26 +324,36 @@ module rv32_core #(
                 mload<=op==LOAD;
                 mwrite<=op==STORE;
             end
-            if (trap || (accept && take)) begin
-                pc<=trap ? mtvec : target;
-                dv<=0;
-                xv<=0;
+            // On redirects the data may advance but all younger valid
+            // bits are killed, including the pending synchronous read.
+            if (advance) begin
+                if_pc<=pc;
+                dpc<=SYNC_IMEM ? if_pc : pc;
+                di<=imem_rdata;
+                xpc<=dpc;
+                xi<=di;
+                direct_target<=dpc + (di[6:0]==JAL ? dji : dbi);
+                xa<=da;
+                xb<=db;
+                fwd_a<={xv && reg_write && rd!=0 && rd==dr1, mv && mrd!=0 && mrd==dr1};
+                fwd_b<={xv && reg_write && rd!=0 && rd==dr2, mv && mrd!=0 && mrd==dr2};
             end else if (mem_wait || mul_wait) begin
                 xa<=a;
                 xb<=b;
-            end else if (load_use) begin
-                xv<=0;
-            end else begin
-                xv<=dv;
-                xpc<=dpc;
-                xi<=di;
-                xa<=da;
-                xb<=db;
-                dv<=1;
-                dpc<=pc;
-                di<=imem_rdata;
-                pc<=pc+4;
+                fwd_a<=0;
+                fwd_b<=0;
             end
+            if (trap || (xv && !mem_wait && take)) begin
+                if_valid<=0;
+                pc<=trap ? mtvec : target;
+                dv<=0;
+                xv<=0;
+            end else if (advance) begin
+                if_valid<=1;
+                dv<=SYNC_IMEM ? if_valid : 1'b1;
+                xv<=dv;
+                pc<=pc+4;
+            end else if (!mem_wait && !mul_wait) xv<=0;
         end
     end
 endmodule

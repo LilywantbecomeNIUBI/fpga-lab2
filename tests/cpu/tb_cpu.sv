@@ -1,7 +1,7 @@
 // Testbench-only unified memory. 0xfffffff0 and 0xfffffff4 are test exits
 // and IRQ control, never synthesized into the core or SoC.
 `timescale 1ns/1ps
-module tb_cpu;
+module tb_cpu #(parameter SYNC=1);
     reg clk=0, rst_n=0, irq=0;
     always #5 clk=~clk;
     reg [31:0] mem[0:16383];
@@ -12,8 +12,12 @@ module tb_cpu;
     reg [15:0] lfsr=16'h61b7;
     wire ready = $test$plusargs("fast") || (lfsr[1:0]==3);
     wire [31:0] dr = ready ? mem[addr[15:2]] : 32'bx;
-    rv32_core dut(.clk(clk),.rst_n(rst_n),.irq(irq),.imem_addr(pc),
-                  .imem_rdata(mem[pc[15:2]]),.dmem_valid(valid),.dmem_addr(addr),
+    wire fetch;
+    reg [31:0] imem_q;
+    always @(posedge clk) if (fetch) imem_q <= mem[pc[15:2]];
+    initial if (SYNC != $test$plusargs("sync_imem")) $fatal(1,"IMEM profile mismatch");
+    rv32_core #(.SYNC_IMEM(SYNC)) dut(.imem_en(fetch),.clk(clk),.rst_n(rst_n),.irq(irq),.imem_addr(pc),
+                  .imem_rdata(SYNC ? imem_q : mem[pc[15:2]]),.dmem_valid(valid),.dmem_addr(addr),
                   .dmem_wdata(wdata),.dmem_wstrb(we),.dmem_ready(ready),
                   .dmem_rdata(dr),.trace_valid(retire),.trace_pc(tpc),
                   .trace_insn(tinsn),.trace_rd(trd),.trace_wdata(twdata));

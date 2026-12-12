@@ -10,7 +10,8 @@ module os_mesh #(parameter SIDE=4) (
     wire [7:0] h [0:SIDE*(SIDE+1)-1], v [0:SIDE*(SIDE+1)-1];
     wire hv [0:SIDE*(SIDE+1)-1], vv [0:SIDE*(SIDE+1)-1];
     wire [SIDE*SIDE-1:0] commit;
-    reg [7:0] row_macs [0:SIDE-1];
+    localparam COUNT_BITS = $clog2(SIDE+1);
+    reg [COUNT_BITS-1:0] row_macs [0:SIDE-1];
     genvar r, c;
     generate
         for (r=0; r<SIDE; r=r+1) begin : lanes
@@ -37,14 +38,14 @@ module os_mesh #(parameter SIDE=4) (
 
             // Count actual MACs, including those committed while draining.
             integer j;
-            reg [7:0] pop;
+            reg [COUNT_BITS-1:0] pop;
             always @* begin
                 pop = 0;
                 for (j=0; j<SIDE; j=j+1)
                     pop = pop + commit[r*SIDE+j];
             end
             always @(posedge clk)
-                row_macs[r] <= (!rst_n || clear) ? 8'd0 : pop;
+                row_macs[r] <= (!rst_n || clear) ? {COUNT_BITS{1'b0}} : pop;
         end
     endgenerate
     integer row;

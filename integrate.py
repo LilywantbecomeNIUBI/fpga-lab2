@@ -32,21 +32,25 @@ def stage(work,board):
     shutil.copyfile(ROOT/'tests/serial_tb.v',work/'serial_tb.v')
 
 
-def simulate(work,board):
+def simulate(work,board,gap_bits=60,burst=False):
     # Course IP uses Verilog-2005 identifiers. The testbench uses SV join_any.
     args = ['iverilog','-g2005','-Igenerated','-s','serial_tb','-o','sim']
     if board:
-        args += ['-DBOARD']
+        args += ['-DBOARD',f'-Pserial_tb.GAP_BITS={gap_bits}']
     paths = [str(p.relative_to(work)) for d in ('rtl','ip') for p in sorted((work/d).iterdir())]
     subprocess.run(args+paths+['serial_tb.v'],cwd=work,check=True)
     jobs = ['os4'] if board else ['os4','gemm','tail','matrix8']
     frames = []
     cases = []
+    if burst:
+        jobs.append('split')
     for job in jobs:
-        data = json.loads((ROOT/f'examples/{job}.json').read_text('utf8'))
-        rows = plan(data['A'],data['B'],(240+len(frames))%256)
+        source = 'os4' if job=='split' else job
+        data = json.loads((ROOT/f'examples/{source}.json').read_text('utf8'))
+        rows = plan(data['A'],data['B'],(240+len(frames))%256,burst=burst,
+                    k_chunk=3 if job=='split' else None)
         cases.append((job,rows,len(data['B'][0])))
-        frames.extend(req.hex() for _,req,_ in rows)
+        frames.extend(f'{len(req)} {req.hex()}' for _,req,_ in rows)
     (work/'requests.txt').write_text('\n'.join(frames)+'\n',encoding='ascii')
     run = subprocess.run(['vvp','sim'],cwd=work,text=True,stdout=subprocess.PIPE,timeout=240)
     if run.returncode:
@@ -59,7 +63,13 @@ def simulate(work,board):
         del got[:len(rows)]
         m = len(stats['C'])
         k = stats['macs']//(m*n)
-        expected = 3+((m+3)//4)*((n+3)//4)*(k+9)+m*n
+        ready, expected = 3, 0
+        for r in range(0,m,4):
+            for col in range(0,n,4):
+                ready = max(ready+k+9, expected)
+                expected = ready + min(4,m-r)*min(4,n-col)
+        if job=='split':
+            expected = (3+3+9+16) + (3+1+9+16)
         if stats['cycles'] != expected:
             raise ValueError(stats)
         print('PASS', 'platform RTL' if board else 'UART RTL', job,
@@ -85,12 +95,16 @@ if __name__ == '__main__':
     p.add_argument('--board',action='store_true',help='include platform serial wrapper')
     p.add_argument('--build',action='store_true',help='simulate wrapper, then implement in Vivado')
     p.add_argument('--vivado',type=Path,default=VIVADO)
+    p.add_argument('--gap-bits',type=int,default=60,help='platform simulation only')
+    p.add_argument('--burst',action='store_true',help='simulate grouped operand writes')
     args = p.parse_args()
+    if args.gap_bits != 60 and (args.build or not args.board):
+        p.error('--gap-bits requires --board without --build')
     OUT.mkdir(exist_ok=True)
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         board = args.board or args.build
         stage(work,board)
-        simulate(work,board)
+        simulate(work,board,args.gap_bits,args.burst)
         if args.build:
             implement(work,args.vivado)

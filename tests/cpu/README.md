@@ -35,11 +35,11 @@ trap.S 覆盖 ECALL、EBREAK、非法编码、禁用的 DIV、地址错位的 LW
 ## 接口与边界
 
 - rst_n 同步低有效。RESET_PC 默认 0，TRAP_PC 默认 0x100，机器模式直达陷阱入口。x0 固定为零，其他通用寄存器上电值未定义，程序须先写后读。
-- IF 给出 imem_addr，同周期 imem_rdata 返回该字，没有取指等待信号。后续接同步 BRAM 时须配合预取、停顿和冲刷适配，不能直接延迟一个时钟。
-- ID 前递同拍写回。EX 优先前递 MEM，再前递 WB。load-use 插入一个气泡。乘法在 EX 锁存符号扩展操作数、乘积、选择高低字，额外占两拍。转移在 EX 冲刷 IF 与 ID。
+- 默认 SYNC_IMEM=1。imem_addr 由 PC 寄存器驱动，imem_en 有效沿采样地址，一拍后提供指令，停顿时保持读出。转移冲刷流水中的取指响应，代价由 2 拍增至 3 拍。SYNC_IMEM=0 可接原组合读接口。测试脚本通过环境变量 SYNC_IMEM 编译对应参数并核对 +sync_imem，regress.py 自动覆盖两种模式。
+- ID 前递同拍写回，并预先寄存 EX 前递选择与直接跳转目标。EX 优先前递 MEM，再前递 WB。load-use 插入一个气泡。乘法在 EX 锁存符号扩展操作数、乘积、选择高低字，额外占两拍。转移在 EX 冲刷 IF 与 ID。
 - MEM 端 dmem_addr 始终字对齐。dmem_wstrb 为零表示读，非零按小端字节写。dmem_valid 与 dmem_ready 在上升沿同为 1 时事务完成并取 dmem_rdata。等待时保持请求，旧 WB 可完成。无总线错误输入。
 - WB 的 trace_valid 指示提交，trace_rd=0 表示无通用寄存器写入。irq 为同步、高电平有效的外部机器中断，待存储停顿或当前乘法结束再响应。实现 mstatus、mie、mtvec、mscratch、mepc、mcause、mtval、mip 的必要字段以及只读 cycle、instret、mhartid 等。没有完整特权体系、MMU、定时器中断或多级权限。
-- 未跑 rv32ui/ma_data.S，该用例需要透明完成错位访问，本核对错位地址产生陷阱。未跑 RV32M 除法余数、全套特权或架构认证。独立回归无法证明接同步取指、SoC 互连和板上运行均通过。
+- 未跑 rv32ui/ma_data.S，该用例需要透明完成错位访问，本核对错位地址产生陷阱。未跑 RV32M 除法余数、全套特权或架构认证。同步取指以仿真 RAM 验证，尚未集成物理指令 RAM 或 SoC。
 
 ## 来源
 

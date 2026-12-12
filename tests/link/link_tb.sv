@@ -4,7 +4,7 @@
 // Behavioral stand-in only. 4x4x4 GEMM using all four byte lanes. Each k
 // samples the memory on one edge, then accumulates on the following edge.
 module link_model(
-    input wire clk, rst_n, start,
+    input wire clk, rst_n, start, accum, clear_chain,
     input wire [31:0] m,k,n,
     output reg busy, done, error,
     output wire [47:0] a_addr,b_addr,
@@ -62,7 +62,7 @@ endmodule
 module link_tb;
     parameter integer DIV = 8;
     reg clk=0, rst_n=0, rx=1, hold_busy=0;
-    wire tx,start,busy,done,error,c_we;
+    wire tx,start,accum,clear_chain,busy,done,error,c_we;
     wire [31:0] m,k,n,a_data,b_data,c_data,cycles,mac_count;
     wire [9:0] c_addr;
     wire [47:0] a_addr,b_addr;
@@ -71,7 +71,7 @@ module link_tb;
     always @(posedge clk) if (start) starts <= starts+1;
 
     accel_link #(.CLKS_PER_BIT(DIV), .GAP_CLOCKS(32*DIV)) dut(
-        .clk(clk), .rst_n(rst_n), .rx(rx), .tx(tx), .start(start),
+        .clk(clk), .rst_n(rst_n), .rx(rx), .tx(tx), .start(start),.accum(accum),.clear_chain(clear_chain),
         .m(m), .k(k), .n(n), .busy(busy||hold_busy), .done(done), .error(error),
         .a_addr(a_addr), .b_addr(b_addr), .a_data(a_data), .b_data(b_data),
         .c_we(c_we), .c_addr(c_addr), .c_data(c_data), .cycles(cycles), .mac_count(mac_count));
@@ -81,13 +81,13 @@ module link_tb;
 `else
     link_model
 `endif
-    accelerator(.clk(clk), .rst_n(rst_n), .start(start), .m(m), .k(k), .n(n),
+    accelerator(.clk(clk), .rst_n(rst_n), .start(start),.accum(accum),.clear_chain(clear_chain), .m(m), .k(k), .n(n),
         .busy(busy), .done(done), .error(error), .a_addr(a_addr), .b_addr(b_addr),
         .a_data(a_data), .b_data(b_data), .c_we(c_we), .c_addr(c_addr),
         .c_data(c_data), .cycles(cycles), .mac_count(mac_count));
 
     // Drive on falling edges. UART bit order on the wire is LSB first.
-    task automatic send_bytes(input [63:0] frame, input integer len, input integer broken);
+    task automatic send_bytes(input [1095:0] frame, input integer len, input integer broken);
         integer i,j;
         begin
             @(negedge clk);
@@ -124,7 +124,8 @@ module link_tb;
         end
     endtask
 
-    reg [63:0] req,ans;
+    reg [1095:0] req;
+    reg [63:0] ans;
     integer fd,mode,count;
     initial begin
         repeat (8) @(negedge clk);
@@ -137,6 +138,17 @@ module link_tb;
             if (count!=3) $fatal(1,"malformed transcript");
             event_no=event_no+1;
             case(mode)
+                100: fork
+                    send_bytes(req,9+4*req[29:24],0);
+                    check_reply(ans);
+                join
+                101,102: begin
+                    send_bytes(req,mode==101 ? 9+4*req[29:24] : 11,0);
+                    repeat (130*DIV) begin
+                        @(negedge clk);
+                        if (tx !== 1) $fatal(1,"bad burst accepted");
+                    end
+                end
                 0: fork
                     send_bytes(req,8,0);
                     check_reply(ans);
@@ -164,7 +176,7 @@ module link_tb;
         $finish;
     end
     initial begin
-        repeat (75000*DIV) @(posedge clk);
+        repeat (150000*DIV) @(posedge clk);
         $fatal(1,"timeout at event %d",event_no);
     end
 endmodule

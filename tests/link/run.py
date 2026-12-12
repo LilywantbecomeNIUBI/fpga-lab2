@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 from generated import soc as s
 from gen import generate
 from gemm import gemm, binary
-from link import encode
+from link import encode, encode_burst
 
 
 def transcript(real=False, extended=False):
@@ -141,6 +141,60 @@ def transcript(real=False, extended=False):
                 for value in row:
                     read(value & 0xffffffff)
         add(6,5)
+        # Reuse the last 1x17x1 result with a different K, then invalidate.
+        def start_acc(status):
+            addr(s.REG_CTRL)
+            write(s.CTRL_START | s.CTRL_ACCUM)
+            read(status)
+        addr(s.A_BASE)
+        write(0x7f80)
+        addr(s.B_BASE)
+        write(0x02fd)
+        addr(s.REG_K)
+        write(2)
+        start_acc(s.STATUS_DONE)
+        expect(s.C_BASE,(gemm(a,b)[0][0] + 384 + 254) & 0xffffffff)
+        addr(s.REG_M)
+        write(2)
+        start_acc(s.STATUS_ERROR)
+        addr(s.REG_CTRL)
+        write(s.CTRL_START)
+        read(s.STATUS_DONE)
+        addr(s.REG_CTRL)
+        write(s.CTRL_CLEAR)
+        start_acc(s.STATUS_ERROR)
+
+        # Stage before commit. Include sync bytes in data and inject a
+        # same-sequence different payload with identical header.
+        payload = bytes([0xa5,0,255,128])*32
+        addr(s.A_BASE)
+        write(0x12345678)
+        addr(s.A_BASE)
+        packet = int.from_bytes(encode_burst(seq,payload),'little')
+        add(101,packet ^ (1 << 1088))
+        add(102,packet)
+        read(0x12345678)
+        addr(s.A_BASE)
+        packet = int.from_bytes(encode_burst(seq,payload),'little')
+        add(4,1)
+        add(100,packet,frame(seq,s.CMD_NAK,s.NAK_BUSY))
+        add(4,0)
+        ack = frame(seq,s.CMD_ACK,0)
+        add(100,packet,ack)
+        add(100,packet,ack)
+        changed = encode_burst(seq,payload[:-1]+bytes([0]))
+        add(100,int.from_bytes(changed,'little'),frame(seq,s.CMD_NAK,s.NAK_SEQ))
+        seq = (seq+1)%256
+        write(42)
+        addr(s.A_BASE)
+        for _ in range(32):
+            read(0x80ff00a5)
+        read(42)
+        addr(s.B_BASE+s.B_BYTES-4)
+        add(100,int.from_bytes(encode_burst(seq,payload[:8]),'little'),frame(seq,s.CMD_NAK,s.NAK_ADDR))
+        add(100,int.from_bytes(encode_burst(seq,payload[:4]),'little'),frame(seq,s.CMD_ACK,0))
+        seq = (seq+1)%256
+        expect(s.B_BASE+s.B_BYTES-4,0x80ff00a5)
     old = (seq-1) % 256
     add(5)
     add(0, prev[0], frame(old,s.CMD_NAK,s.NAK_ADDR))  # stale cache cleared

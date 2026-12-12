@@ -6,7 +6,7 @@ module accel_link #(
     parameter integer TX_GAP = 0, parameter integer GAP_CLOCKS = `SOC_CLK_HZ
 )(
     input wire clk, input wire rst_n, input wire rx, output wire tx, output wire [7:0] diagnostic,
-    output reg start, output reg [31:0] m, output reg [31:0] k, output reg [31:0] n,
+    output reg start, output reg accum, output reg clear_chain, output reg [31:0] m, output reg [31:0] k, output reg [31:0] n,
     input wire busy, input wire done, input wire error,
     input wire [47:0] a_addr, input wire [47:0] b_addr,
     output wire [31:0] a_data, output wire [31:0] b_data,
@@ -21,7 +21,8 @@ module accel_link #(
     reg reply_valid;
     // Allow the remote bridge to drain a wrapped byte before accepting another.
     wire phy_ready;
-    reg [15:0] cooldown;
+    localparam GAP_WIDTH = TX_GAP > 0 ? $clog2(TX_GAP+1) : 1;
+    reg [GAP_WIDTH-1:0] cooldown;
     assign tx_ready = phy_ready && cooldown==0;
     reg [3:0] received;
     reg [3:0] events;
@@ -42,10 +43,16 @@ module accel_link #(
         .clk(clk), .rst_n(rst_n), .rx(rx), .tx(tx),
         .rx_byte(rx_byte), .rx_valid(rx_valid), .rx_error(rx_error),
         .tx_byte(tx_byte), .tx_valid(tx_valid && cooldown==0), .tx_ready(phy_ready));
+    reg committing;
+    reg [4:0] burst_index;
+    wire [31:0] burst_word;
+    wire burst_same;
     app_frame #(.GAP_CLOCKS(GAP_CLOCKS)) frames(
         .clk(clk), .rst_n(rst_n),
         .rx_byte(rx_byte), .rx_valid(rx_valid), .rx_error(rx_error),
         .tx_byte(tx_byte), .tx_valid(tx_valid), .tx_ready(tx_ready),
+        .burst_index(burst_index), .burst_word(burst_word),
+        .burst_commit(committing), .burst_same(burst_same),
         .request(req), .request_valid(req_valid),
         .response(reply), .response_valid(reply_valid));
 
@@ -84,15 +91,17 @@ module accel_link #(
     wire memory_access = at_a || at_b || at_c;
     wire [31:0] a_q, b_q, c_q;
     wire fresh = rst_n && req_valid && !repeat_seq && ptr_valid && !locked;
-    wire wr = fresh && cmd == WRITE;
+    wire burst = cmd == `SOC_CMD_BURST;
+    wire wr = committing || (fresh && cmd == WRITE);
+    wire [31:0] write_data = committing ? burst_word : word_in;
     wire rd = fresh && cmd == READ && word_in == 0;
     link_operands a_mem(
         .clk(clk), .host_write(wr && at_a), .host_read(rd && at_a),
-        .host_index(ptr[11:2]), .host_data(word_in), .host_q(a_q),
+        .host_index(ptr[11:2]), .host_data(write_data), .host_q(a_q),
         .lane_addr(a_addr), .lane_data(a_data));
     link_operands b_mem(
         .clk(clk), .host_write(wr && at_b), .host_read(rd && at_b),
-        .host_index(ptr[11:2]), .host_data(word_in), .host_q(b_q),
+        .host_index(ptr[11:2]), .host_data(write_data), .host_q(b_q),
         .lane_addr(b_addr), .lane_data(b_data));
     link_results c_mem(
         .clk(clk), .we(c_we && rst_n), .wr_index(c_addr), .data(c_data),
@@ -106,6 +115,11 @@ module accel_link #(
         if (cmd == ADDR) begin
             if (!mapped(word_in))
                 reject = `SOC_NAK_ADDR;
+        end else if (burst) begin
+            if (locked) reject = `SOC_NAK_BUSY;
+            else if (!ptr_valid || !(at_a || at_b) ||
+                     {1'b0,ptr[11:2]} + {5'b0,word_in[5:0]} > 1024)
+                reject = `SOC_NAK_ADDR;
         end else if ((cmd != READ && cmd != WRITE) || (cmd == READ && word_in != 0)) begin
             reject = `SOC_NAK_INVALID;
         end else if (!ptr_valid || !mapped(ptr)) begin
@@ -114,7 +128,8 @@ module accel_link #(
             reject = `SOC_NAK_BUSY;
         end else if (cmd == WRITE) begin
             case (ptr)
-                `SOC_REG_CTRL: if (word_in != `SOC_CTRL_START && word_in != `SOC_CTRL_CLEAR)
+                `SOC_REG_CTRL: if (word_in != `SOC_CTRL_START && word_in != `SOC_CTRL_CLEAR &&
+                                  word_in != (`SOC_CTRL_START | `SOC_CTRL_ACCUM))
                                    reject = `SOC_NAK_INVALID;
                 `SOC_REG_M, `SOC_REG_K, `SOC_REG_N: reject = 0;
                 default: if (!at_a && !at_b) reject = `SOC_NAK_INVALID;
@@ -143,9 +158,13 @@ module accel_link #(
             k <= 0;
             n <= 0;
             start <= 0;
+            accum <= 0;
+            clear_chain <= 0;
             ptr <= 0;
             ptr_valid <= 0;
             cached <= 0;
+            committing <= 0;
+            burst_index <= 0;
             last_req <= 0;
             last_reply <= 0;
             wait_ram <= 0;
@@ -156,15 +175,33 @@ module accel_link #(
         end else begin
             reply_valid <= 0;
             start <= 0;
+            accum <= 0;
+            clear_chain <= 0;
             wait_ram <= 0;
             if (done) done_latch <= 1;
             if (error) error_latch <= 1;
-            if (req_valid && repeat_seq) begin
+            // Stop-and-wait gives at least 80 bit times before another
+            // header. Commit at most 32 clocks, ACK only after the last.
+            if (committing) begin
+                ptr <= ptr + 4;
+                burst_index <= burst_index + 1'b1;
+                if ({1'b0,burst_index}+6'd1 == word_in[5:0]) begin
+                    committing <= 0;
+                    cached <= 1;
+                    last_req <= req;
+                    last_reply <= {32'd0,ACK,seq_num};
+                    reply <= {32'd0,ACK,seq_num};
+                    reply_valid <= 1;
+                end
+            end else if (req_valid && repeat_seq) begin
                 reply_valid <= 1;
-                reply <= (last_req == req) ? last_reply : {`SOC_NAK_SEQ, NAK, seq_num};
+                reply <= (last_req == req && (!burst || burst_same)) ? last_reply : {`SOC_NAK_SEQ, NAK, seq_num};
             end else if (req_valid && reject != 0) begin
                 reply_valid <= 1;
                 reply <= {reject, NAK, seq_num};
+            end else if (req_valid && burst) begin
+                committing <= 1;
+                burst_index <= 0;
             end else if (req_valid && cmd == READ && memory_access) begin
                 wait_ram <= 1;
             end else if (req_valid || wait_ram) begin
@@ -178,7 +215,9 @@ module accel_link #(
                 if (cmd == WRITE) begin
                     case (ptr)
                         `SOC_REG_CTRL: begin
-                            start <= (word_in == `SOC_CTRL_START);
+                            start <= |(word_in & `SOC_CTRL_START);
+                            accum <= |(word_in & `SOC_CTRL_ACCUM);
+                            clear_chain <= (word_in == `SOC_CTRL_CLEAR);
                             done_latch <= 0;
                             error_latch <= 0;
                         end

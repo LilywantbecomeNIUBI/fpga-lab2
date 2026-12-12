@@ -4,7 +4,7 @@
 // a rising edge, returning the corresponding byte immediately after it.
 // C is written in word units. All three memories have 4 KiB windows.
 module os_accel #(parameter SIDE = `SOC_PE_SIDE) (
-    input wire clk, rst_n, start,
+    input wire clk, rst_n, start, accum, clear_chain,
     input wire [31:0] m, k, n,
     output wire busy,
     output reg done, error,
@@ -39,8 +39,16 @@ module os_accel #(parameter SIDE = `SOC_PE_SIDE) (
     reg returning;
     wire [SIDE*SIDE*32-1:0] sums;
     wire [31:0] active_count;
-    wire last_col = (wr_col == SIDE-1) || (wr_col+1'b1 == cols_left);
-    wire last_row = (wr_row == SIDE-1) || (wr_row+1'b1 == rows_left);
+    // A retained sum belongs to exactly one output tile. Reusing a
+    // multi-tile result would silently add the last tile to the first.
+    reg reusable, keep_sum;
+    reg [10:0] previous_m, previous_n;
+    reg [SIDE*SIDE*32-1:0] shadow;
+    reg [3:0] end_row, end_col;
+    reg writing, first;
+    wire last_col = wr_col == end_col;
+    wire last_word = last_col && wr_row == end_row;
+    wire handoff = state == DRAIN && drain_left == 1 && (!writing || last_word);
     genvar lane;
     generate
         for (lane=0; lane<SIDE; lane=lane+1) begin : readers
@@ -50,16 +58,16 @@ module os_accel #(parameter SIDE = `SOC_PE_SIDE) (
     endgenerate
 
     os_mesh #(.SIDE(SIDE)) mesh (
-        .clk(clk), .rst_n(rst_n), .clear(state == SETUP),
+        .clk(clk), .rst_n(rst_n), .clear(state == SETUP && !keep_sum),
         .a_data(a_data), .b_data(b_data),
         .a_valid(valid_rows & {SIDE{returning}}),
         .b_valid(valid_cols & {SIDE{returning}}),
         .sums(sums), .active_count(active_count)
     );
 
-    assign c_we = rst_n && (state == WRITE_C);
+    assign c_we = rst_n && writing;
     assign c_addr = c_ptr + wr_col;
-    assign c_data = sums[(wr_row*SIDE + wr_col)*32+:32];
+    assign c_data = first ? sums[31:0] : shadow[(wr_row*SIDE + wr_col)*32+:32];
 
     integer i;
     always @(posedge clk) begin
@@ -74,6 +82,9 @@ module os_accel #(parameter SIDE = `SOC_PE_SIDE) (
             valid_rows <= 0;
             valid_cols <= 0;
             b_ptr <= 0;
+            reusable <= 0;
+            writing <= 0;
+            first <= 0;
             c_ptr <= 0;
             wr_row <= 0;
             wr_col <= 0;
@@ -84,11 +95,32 @@ module os_accel #(parameter SIDE = `SOC_PE_SIDE) (
                 cycles <= cycles + 1'b1;
                 mac_count <= mac_count + active_count;
             end
+            if (clear_chain) reusable <= 0;
+            // Write element zero live on SETUP, sampling the remaining
+            // sums before the synchronous clear. Hold DRAIN if C is busy.
+            if (first) begin
+                shadow <= sums;
+                first <= 0;
+            end
+            if (writing) begin
+                if (last_word) writing <= 0;
+                else if (!last_col) wr_col <= wr_col + 1'b1;
+                else begin
+                    wr_col <= 0;
+                    wr_row <= wr_row + 1'b1;
+                    c_ptr <= c_ptr + width_n;
+                end
+            end
             case (state)
                 IDLE: if (start) begin
                     cycles <= 0;
                     mac_count <= 0;
-                    bad_dim <= (m==0 || n==0 || k==0 || m>1024 || n>1024 || k>4096);
+                    keep_sum <= accum;
+                    reusable <= 0;
+                    previous_m <= m[10:0];
+                    previous_n <= n[10:0];
+                    bad_dim <= (accum && (!reusable || m!=previous_m || n!=previous_n)) ||
+                               (m==0 || n==0 || k==0 || m>1024 || n>1024 || k>4096);
                     depth <= k[12:0];
                     width_n <= n[10:0];
                     rows_left <= m[10:0];
@@ -125,9 +157,7 @@ module os_accel #(parameter SIDE = `SOC_PE_SIDE) (
                         valid_cols[i] <= cols_left > i;
                     end
                     b_ptr <= b_base;
-                    c_ptr <= c_base + b_base;
-                    wr_row <= 0;
-                    wr_col <= 0;
+                    keep_sum <= 0;
                     remaining <= depth;
                     state <= STREAM;
                 end
@@ -144,32 +174,33 @@ module os_accel #(parameter SIDE = `SOC_PE_SIDE) (
                     end
                 end
                 DRAIN: begin
-                    drain_left <= drain_left - 1'b1;
-                    if (drain_left == 1)
-                        state <= WRITE_C;
-                end
-                WRITE_C: begin
-                    if (!last_col)
-                        wr_col <= wr_col + 1'b1;
-                    else if (!last_row) begin
+                    if (drain_left > 1) drain_left <= drain_left - 1'b1;
+                    if (handoff) begin
+                        writing <= 1;
+                        first <= 1;
+                        c_ptr <= c_base + b_base;
+                        wr_row <= 0;
                         wr_col <= 0;
-                        wr_row <= wr_row + 1'b1;
-                        c_ptr <= c_ptr + width_n;
-                    end else if (cols_left > SIDE) begin
-                        cols_left <= cols_left - SIDE;
-                        b_base <= b_base + SIDE;
-                        state <= SETUP;
-                    end else if (rows_left > SIDE) begin
-                        rows_left <= rows_left - SIDE;
-                        cols_left <= width_n;
-                        a_base <= a_base + SIDE*depth;
-                        b_base <= 0;
-                        c_base <= c_base + SIDE*width_n;
-                        state <= SETUP;
-                    end else begin
-                        state <= IDLE;
-                        done <= 1'b1;
+                        end_row <= rows_left >= SIDE ? SIDE-1 : rows_left-1'b1;
+                        end_col <= cols_left >= SIDE ? SIDE-1 : cols_left-1'b1;
+                        if (cols_left > SIDE) begin
+                            cols_left <= cols_left - SIDE;
+                            b_base <= b_base + SIDE;
+                            state <= SETUP;
+                        end else if (rows_left > SIDE) begin
+                            rows_left <= rows_left - SIDE;
+                            cols_left <= width_n;
+                            a_base <= a_base + SIDE*depth;
+                            b_base <= 0;
+                            c_base <= c_base + SIDE*width_n;
+                            state <= SETUP;
+                        end else state <= WRITE_C;
                     end
+                end
+                WRITE_C: if (last_word) begin
+                    state <= IDLE;
+                    reusable <= (previous_m <= SIDE && previous_n <= SIDE);
+                    done <= 1'b1;
                 end
                 default: begin
                     state <= IDLE;

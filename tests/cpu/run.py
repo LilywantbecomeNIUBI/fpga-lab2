@@ -1,5 +1,6 @@
 """Independent CPU tests. No connection to the accelerator or the EV board."""
 import argparse
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shutil
@@ -20,10 +21,12 @@ def execute(args, cwd):
     return proc.stdout
 
 
+SYNC = os.environ.get("SYNC_IMEM","1") == "1"
+
 def compile_sim(work):
     shutil.copyfile(ROOT / 'rtl/cpu/rv32_core.v', work / 'rv32_core.v')
     shutil.copyfile(HERE / 'tb_cpu.sv', work / 'tb_cpu.sv')
-    execute(['iverilog','-g2012','-s','tb_cpu','-o','cpu.vvp','rv32_core.v','tb_cpu.sv'], work)
+    execute(['iverilog','-g2012','-s','tb_cpu',f'-Ptb_cpu.SYNC={int(SYNC)}','-o','cpu.vvp','rv32_core.v','tb_cpu.sv'], work)
 
 
 def assemble(src, work, zig, isa):
@@ -41,7 +44,7 @@ def simulate(work, program, *options):
     if not 0 < len(program) <= 16384:
         raise ValueError('test memory size')
     (work/'program.hex').write_text(''.join(f'{x:08x}\n' for x in program), encoding='ascii')
-    log = execute(['vvp','cpu.vvp',f'+words={len(program)}',*options], work)
+    log = execute(['vvp','cpu.vvp',f'+words={len(program)}',*options, *(['+sync_imem'] if SYNC else [])], work)
     if 'PASS cycles=' not in log:
         raise RuntimeError(log)
     return log

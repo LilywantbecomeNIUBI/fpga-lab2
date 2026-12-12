@@ -17,6 +17,13 @@ def encode(seq, cmd, word):
     return body + bytes([crc8(body)])
 
 
+def encode_burst(seq, data):
+    """Little-endian words, independent header and body CRCs."""
+    if not data or len(data) % 4 or len(data) > 4*s.BURST_WORDS:
+        raise ValueError('invalid burst length')
+    return encode(seq,s.CMD_BURST,len(data)//4) + data + bytes([crc8(data)])
+
+
 def decode(frame):
     if len(frame) != s.FRAME_BYTES or frame[0] != s.SYNC or crc8(frame[:-1]) != frame[-1]:
         raise ValueError('invalid length, sync or CRC')
@@ -25,7 +32,7 @@ def decode(frame):
 
 def transaction(port, seq, cmd, word=0):
     # A timeout retry must use the original sequence number (e.g. START).
-    request = encode(seq, cmd, word)
+    request = encode_burst(seq, word) if cmd == s.CMD_BURST else encode(seq, cmd, word)
     for _ in range(1 + s.RETRIES):
         if port.write(request) != len(request):
             raise IOError('short write')

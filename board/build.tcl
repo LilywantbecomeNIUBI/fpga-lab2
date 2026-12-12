@@ -11,6 +11,11 @@ report_timing_summary -report_unconstrained -file timing.rpt
 report_utilization -file utilization.rpt
 report_utilization -hierarchical -file modules.rpt
 report_drc -file drc.rpt
+set fp [open dsp.rpt w]
+foreach d [get_cells -hier -filter {REF_NAME == DSP48E1}] {
+    puts $fp "$d MREG=[get_property MREG $d] PREG=[get_property PREG $d]"
+}
+close $fp
 report_route_status -file route.rpt
 foreach mode {max min} {
     set path [get_timing_paths -delay_type $mode -max_paths 1]

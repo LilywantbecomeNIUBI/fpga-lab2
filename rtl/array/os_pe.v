@@ -7,7 +7,7 @@ module os_pe (
     input wire west_valid, north_valid,
     output reg signed [7:0] east, south,
     output reg east_valid, south_valid,
-    (* use_dsp = "no" *) output reg signed [31:0] acc,
+    output reg signed [31:0] acc,
     output reg commit
 );
     (* use_dsp = "yes" *) reg signed [15:0] product;

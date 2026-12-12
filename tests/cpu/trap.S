@@ -53,8 +53,16 @@ RVTEST_CODE_BEGIN
   li s3,2
 1:jalr a1,3(zero)
   bne a1,a2,fail
+  # Taken B/J targets +2 fault. A not-taken B with +2 must not.
+  .word 0x00001163  # bne zero,zero,+2
+  la s2,1f
+  addi s3,s2,2
+1:.word 0x00000163  # beq zero,zero,+2
+  la s2,1f
+  addi s3,s2,2
+1:.word 0x0020006f  # jal zero,+2
   li TESTNUM, 4
-  li a2,7
+  li a2,9
   bne s4,a2,fail
 
   # Once the trigger store is accepted, the following instruction is in
@@ -72,7 +80,7 @@ resume:
   addi a1,a1,4
   li a2,7
   bne a1,a2,fail
-  li a2,8
+  li a2,10
   bne s4,a2,fail
   csrr t0,mstatus
   andi t0,t0,8

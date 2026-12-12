@@ -13,7 +13,7 @@ module tb #(parameter SIDE=`SOC_PE_SIDE);
     reg [1023:0] written;
     integer file, lane, jobs=0, matched=0;
     integer words, elapsed, allowed, valid, t, expected_cycles, expected_mac;
-    os_accel #(.SIDE(SIDE)) dut (clk,rst_n,start,m,k,n,busy,done,error,
+    os_accel #(.SIDE(SIDE)) dut (clk,rst_n,start,1'b0,1'b0,m,k,n,busy,done,error,
         a_addr,b_addr,a_data,b_data,c_we,c_addr,c_data,cycles,mac_count);
     always #5 clk = ~clk;
     always @(posedge clk) begin
@@ -24,7 +24,7 @@ module tb #(parameter SIDE=`SOC_PE_SIDE);
     end
 
     task automatic load_job;
-        integer i;
+        integer i, r, col, compute_end, write_end;
         begin
             if ($fscanf(file,"%h %h %h %d",m,k,n,valid)!=4) $fatal(1,"job header");
             words=0;
@@ -33,7 +33,14 @@ module tb #(parameter SIDE=`SOC_PE_SIDE);
             if (valid) begin
                 words=m*n;
                 expected_mac=m*n*k;
-                expected_cycles=3+words+((m+SIDE-1)/SIDE)*((n+SIDE-1)/SIDE)*(k+1+2*SIDE);
+                compute_end=3;
+                write_end=0;
+                for(r=0;r<m;r=r+SIDE) for(col=0;col<n;col=col+SIDE) begin
+                    compute_end=compute_end+k+1+2*SIDE;
+                    if (compute_end<write_end) compute_end=write_end;
+                    write_end=compute_end+((m-r<SIDE)?m-r:SIDE)*((n-col<SIDE)?n-col:SIDE);
+                end
+                expected_cycles=write_end;
                 for(i=0;i<m*k;i=i+1)
                     if($fscanf(file,"%h",a[i])!=1) $fatal(1,"read A");
                 for(i=0;i<k*n;i=i+1)
