@@ -6,6 +6,22 @@ from link import decode, encode
 
 
 class Stream(unittest.TestCase):
+    def test_board_sequence(self):
+        assets=HERE/'fashion'
+        _,scores=infer((assets/'model.bin').read_bytes(),(assets/'input.bin').read_bytes())
+        folder=HERE.parent/'examples'
+        results=[]
+        for i,name in enumerate(('fashion','cpu','repeat')):
+            raw=bytes.fromhex((folder/f'ego1_stream_{name}.hex').read_text())
+            cpu=int(i==1)
+            result=verify(plan(cpu,i*32,pmu=True),raw,scores,cpu)
+            self.assertEqual(result['CONFIG'],0xF08)
+            self.assertEqual(result['CPU_CYCLES'],3675109 if cpu else 15664)
+            results.append(result)
+            if i==0:
+                self.assertEqual(raw,bytes.fromhex((folder/'rtl_stream_fashion.hex').read_text()))
+        self.assertEqual(results[0],results[2])
+
     def test_rtl_capture(self):
         assets=HERE/'fashion'
         _,scores=infer((assets/'model.bin').read_bytes(),(assets/'input.bin').read_bytes())
