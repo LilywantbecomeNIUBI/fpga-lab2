@@ -4,6 +4,10 @@
 
 [项目需求 V1.2](扩展实验.md) · [阶段④实验记录](docs/阶段四.md) · [RISC-V 核](rtl/cpu/rv32_core.v) · [阵列控制器](rtl/array/os_accel.v) · [SoC 顶层](rtl/soc/inference.v)
 
+## 流式推理分支
+
+[流式 DMA、PPU 和 100 MHz 实现记录](docs/流式推理.md)包含复现命令及接口说明。Fashion-MNIST 首图的 8×8 RTL 结果为 15,664 周期。以下实测表保留阶段③、④的历史板级数据。
+
 ## EGO1 实测
 
 两行分别使用各自测试集的首张图。每行的两种模式在相同 bit、相同输入和 50 MHz 核心时钟下运行，计时包含调度、搬运与后处理，不含网页 UART。十个分类分数均与 Python 定点参考逐位一致。

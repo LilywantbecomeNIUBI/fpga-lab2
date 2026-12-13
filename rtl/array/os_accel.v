@@ -69,6 +69,9 @@ module os_accel #(parameter SIDE = `SOC_PE_SIDE, PACKED=0) (
     assign c_addr = c_ptr + wr_col;
     assign c_data = first ? sums[31:0] : shadow[(wr_row*SIDE + wr_col)*32+:32];
 
+    // Data need no reset. Keep reset out of the 2048-bit shadow CE tree.
+    always @(posedge clk) if (first) shadow <= sums;
+
     integer i;
     always @(posedge clk) begin
         done <= 1'b0;
@@ -99,7 +102,6 @@ module os_accel #(parameter SIDE = `SOC_PE_SIDE, PACKED=0) (
             // Write element zero live on SETUP, sampling the remaining
             // sums before the synchronous clear. Hold DRAIN if C is busy.
             if (first) begin
-                shadow <= sums;
                 first <= 0;
             end
             if (writing) begin

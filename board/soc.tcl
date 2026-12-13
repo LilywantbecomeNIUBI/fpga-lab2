@@ -7,6 +7,10 @@ opt_design
 place_design
 phys_opt_design
 route_design
+if {[get_property SLACK [get_timing_paths -delay_type max -max_paths 1]] < 0} {
+    phys_opt_design -directive AggressiveExplore
+}
+report_timing -max_paths 30 -file slow.rpt
 report_clocks -file clocks.rpt
 report_timing_summary -report_unconstrained -file timing.rpt
 report_utilization -file utilization.rpt

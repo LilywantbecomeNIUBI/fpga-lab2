@@ -31,6 +31,45 @@ static void copy_in(U src,U dst,U bytes) {
     if (REG(SOC_REG_DMA_STATUS)!=2) fail();
 }
 
+#ifdef STREAM
+static void gather(U src,U pixels,U bank) {
+    REG(SOC_REG_DMA_BANK)=bank;
+    REG(SOC_REG_DMA_SRC)=src;
+    REG(SOC_REG_DMA_DST)=SOC_A_BASE;
+    REG(SOC_REG_DMA_LEN)=pixels;
+    REG(SOC_REG_DMA_CTRL)=2;
+    while(REG(SOC_REG_DMA_STATUS)&1) {}
+    if(REG(SOC_REG_DMA_STATUS)!=2) fail();
+}
+
+static void stream_layer(U input,U width,U channels,U n,U weights,U output) {
+    U w=width-2,k=9*channels,pitch=width*channels;
+    int *bias=(int *)(weights+k*n);
+    U shift=bias[n];
+    if(!shift || shift>24) fail();
+    copy_in(weights,SOC_B_BASE,k*n);
+    for(U j=0;j<n;j++) REG(SOC_REG_BIAS+4*j)=bias[j];
+    REG(SOC_REG_WINDOW)=w|(pitch<<8)|(1<<16)|((channels==8)<<24);
+    REG(SOC_REG_PPU_CTRL)=shift|(3<<8)|((n==16)<<10)|(w<<16);
+    REG(SOC_REG_K)=k;
+    REG(SOC_REG_N)=n;
+    gather(input,2*w,0);
+    U bank=0;
+    for(U row=0;row<w;row+=2) {
+        REG(SOC_REG_PPU_DST)=output;
+        REG(SOC_REG_M)=row+1<w ? 2*w : w;
+        REG(SOC_REG_CTRL)=SOC_CTRL_START | (bank ? SOC_CTRL_ALT : 0);
+        bank^=1;
+        input+=2*pitch;
+        output+=(w>>1)*n;
+        if(row+2<w) gather(input,row+3<w ? 2*w : w,bank);
+        while(REG(SOC_REG_STATUS)&1) {}
+        if(REG(SOC_REG_STATUS)!=2) fail();
+    }
+    REG(SOC_REG_PPU_CTRL)=0;
+}
+#endif
+
 // Convolution rows are lowered into DMEM. B stays resident through a layer.
 static void layer(I8 *input,U width,U channels,U n,U weights,U rows_per_batch) {
     U fc=n==10, side=fc?5:3, width_out=width-side+1, k=side*side*channels;
@@ -148,6 +187,27 @@ static void layer(I8 *input,U width,U channels,U n,U weights,U rows_per_batch) {
 
 void infer(void) {
     U begin=TIME;
+#ifdef STREAM
+    if(!REG(SOC_REG_MODE)) {
+        stream_layer(SOC_ACT0_BASE,28,1,8,SOC_MODEL_BASE,SOC_ACT1_BASE);
+        REG(SOC_REG_LAYER1)=TIME-begin;
+        begin=TIME;
+        stream_layer(SOC_ACT1_BASE,13,8,16,SOC_MODEL_BASE+108,SOC_ACT1_BASE+2048);
+        REG(SOC_REG_LAYER2)=TIME-begin;
+        begin=TIME;
+        REG(SOC_REG_DMA_BANK)=0;
+        copy_in(SOC_MODEL_BASE+1328,SOC_B_BASE,4000);
+        copy_in(SOC_ACT1_BASE+2048,SOC_A_BASE,400);
+        REG(SOC_REG_M)=1;
+        REG(SOC_REG_K)=400;
+        REG(SOC_REG_N)=10;
+        REG(SOC_REG_CTRL)=SOC_CTRL_START;
+        while(REG(SOC_REG_STATUS)&1) {}
+        if(REG(SOC_REG_STATUS)!=2) fail();
+        for(U j=0;j<10;j++)
+            SCORES[j]=REG(SOC_C_BASE+4*j)+REG(SOC_MODEL_BASE+5328+4*j);
+    } else {
+#endif
     layer(BUF(SOC_ACT0_BASE),28,1,8,SOC_MODEL_BASE,128);
     REG(SOC_REG_LAYER1)=TIME-begin;
     begin=TIME;
@@ -155,6 +215,9 @@ void infer(void) {
     REG(SOC_REG_LAYER2)=TIME-begin;
     begin=TIME;
     layer(POOL,5,16,10,SOC_MODEL_BASE+1328,1);
+#ifdef STREAM
+    }
+#endif
     U best=0;
     for(U j=1;j<10;j++) if(SCORES[j]>SCORES[best]) best=j;
     REG(SOC_REG_FC)=TIME-begin;

@@ -102,10 +102,15 @@ module rv32_core #(
     // low 64 bits are observable, including for unsigned x unsigned.
     reg [1:0] mul_step;
     reg signed [32:0] mul_a, mul_b;
-    reg signed [63:0] product;
+    // Four independent DSP products, then one upper-word reduction.
+    // Avoid a cascade of unregistered 33x33 partial products.
+    wire signed [16:0] al={1'b0,mul_a[15:0]}, ah=mul_a[32:16];
+    wire signed [16:0] bl={1'b0,mul_b[15:0]}, bh=mul_b[32:16];
+    reg signed [33:0] ll,lh,hl,hh;
+    reg [63:0] product;
     wire interrupt;
     wire multiply = op==OP && f7==1 && !f3[2];
-    wire mul_wait = xv && multiply && mul_step!=2;
+    wire mul_wait = xv && multiply && mul_step!=3;
     always @(posedge clk) begin
         if (!rst_n) mul_step <= 0;
         else if (!mem_wait) begin
@@ -114,9 +119,17 @@ module rv32_core #(
                 mul_a <= {a[31] && f3!=3,a};
                 mul_b <= {b[31] && f3==1,b};
                 mul_step <= 1;
-            end else begin
-                product <= mul_a * mul_b;
+            end else if(mul_step==1) begin
+                ll<=al*bl;
+                lh<=al*bh;
+                hl<=ah*bl;
+                hh<=ah*bh;
                 mul_step <= 2;
+            end else begin
+                product[15:0]<=ll[15:0];
+                product[63:16]<={hh[31:0],ll[31:16]} +
+                    {{14{lh[33]}},lh} + {{14{hl[33]}},hl};
+                mul_step <= 3;
             end
         end
     end
@@ -154,6 +167,11 @@ module rv32_core #(
     end
     wire [31:0] new_csr = f3[1:0]==1 ? csr_src :
                           f3[1:0]==2 ? old_csr | csr_src : old_csr & ~csr_src;
+    // Decode the rounding constant in ID. The fused EX operation uses
+    // wrapping INT32 arithmetic like the reference and the PPU.
+    reg [31:0] round_half;
+    wire [31:0] biased=a+b+round_half;
+    wire [31:0] scaled=biased >> f7[4:0];
     reg [31:0] result, target, cause, bad_value;
     reg illegal, take, fault, reg_write, mret, csr_write;
     always @* begin
@@ -170,11 +188,25 @@ module rv32_core #(
         case (op)
             MAX4_OPCODE: begin
                 // custom-0 R type, signed byte-wise max for four HWC channels.
-                illegal=MAX4_OPCODE==0 || f7!=0 || f3!=0;
+                illegal=MAX4_OPCODE==0;
+                case(f3)
+                1: begin
+                    illegal=MAX4_OPCODE==0 || |f7[6:5];
+                    result=biased[31] ? 0 : |scaled[31:7] ? 127 : scaled[6:0];
+                end
+                2: begin
+                    illegal=MAX4_OPCODE==0 || f7!=0;
+                    result={b[23:16],b[7:0],a[23:16],a[7:0]};
+                end
+                0: begin
+                illegal=MAX4_OPCODE==0 || f7!=0;
                 result[7:0]=$signed(a[7:0])>$signed(b[7:0]) ? a[7:0] : b[7:0];
                 result[15:8]=$signed(a[15:8])>$signed(b[15:8]) ? a[15:8] : b[15:8];
                 result[23:16]=$signed(a[23:16])>$signed(b[23:16]) ? a[23:16] : b[23:16];
                 result[31:24]=$signed(a[31:24])>$signed(b[31:24]) ? a[31:24] : b[31:24];
+                end
+                default: illegal=1;
+                endcase
             end
             LUI: result=ui;
             AUIPC: result=xpc+ui;
@@ -342,6 +374,7 @@ module rv32_core #(
                 di<=imem_rdata;
                 xpc<=dpc;
                 xi<=di;
+                round_half <= (32'd1 << di[29:25]) >> 1;
                 direct_target<=dpc + (di[6:0]==JAL ? dji : dbi);
                 xa<=da;
                 xb<=db;
