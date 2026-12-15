@@ -2,6 +2,9 @@
 module ego1_soc #(parameter SIDE=`SOC_PE_SIDE, PACKED=0, FAST=0, parameter integer BAUD=`SOC_UART_BAUD)(
     input wire clk,rst_n,rx,output wire tx,output wire [7:0] led
 );
+`ifdef SOC_100
+    wire core_clk=clk;
+`else
     reg half=0;
     always @(posedge clk) half<=!half;
     wire core_clk;
@@ -9,6 +12,7 @@ module ego1_soc #(parameter SIDE=`SOC_PE_SIDE, PACKED=0, FAST=0, parameter integ
     assign core_clk=half;
 `else
     BUFG divider_buf(.I(half),.O(core_clk));
+`endif
 `endif
     (* ASYNC_REG="TRUE" *) reg [1:0] reset_sync=0, sync_rx=3;
     always @(posedge clk) begin

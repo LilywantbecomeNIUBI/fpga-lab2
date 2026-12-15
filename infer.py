@@ -45,23 +45,26 @@ def verify(rows,raw,scores,mode):
             raise ValueError((key,v))
     if result['RUN_STATUS']!=s.STATUS_DONE or result['RESULT']!=scores.index(max(scores)):
         raise ValueError(result)
+    config=result.get('CONFIG',0)
+    stream=bool(config&1024)
     if mode:
         if any(result[k] for k in FIELDS[3:7]) or not result['KERNEL']:
             raise ValueError(result)
     elif (result['MAC_COUNT']!=192064 or not result['ACC_CYCLES'] or
-          result['DMA_WAIT']!=5105 or result['DMA_CYCLES']!=10210):
+          (result['DMA_WAIT'],result['DMA_CYCLES']) !=
+          ((6026,11131) if stream else (5105,10210))):
         raise ValueError(result)
     if not all(result[k] for k in FIELDS[7:10]) or sum(result[k] for k in FIELDS[7:10])>result['CPU_CYCLES']:
         raise ValueError(result)
-    result['ms']=result['CPU_CYCLES']*1000/s.CORE_HZ
-    result['matrix_ms']=result['KERNEL' if mode else 'ACC_CYCLES']*1000/s.CORE_HZ
+    hz=s.CLK_HZ if config&2048 else s.CORE_HZ
+    result['ms']=result['CPU_CYCLES']*1000/hz
+    result['matrix_ms']=result['KERNEL' if mode else 'ACC_CYCLES']*1000/hz
     if 'CONFIG' in result:
-        config=result['CONFIG']
         side=config&255
         optimized=bool(config&512) and not mode
-        if side not in (4,8) or config>>10 or not result['MEM_OPS'] or not result['MEM_WAIT']:
+        if side not in (4,8) or config>>12 or (stream and not config&512) or not result['MEM_OPS'] or not result['MEM_WAIT']:
             raise ValueError(result)
-        if result['MAX4_COUNT']!=(1314 if optimized else 0) or bool(result['OVERLAP'])!=optimized:
+        if result['MAX4_COUNT']!=(1314 if optimized and not stream else 0) or bool(result['OVERLAP'])!=optimized:
             raise ValueError(result)
         if result['OVERLAP']>min(result['DMA_CYCLES'],result['ACC_CYCLES']):
             raise ValueError(result)
@@ -112,7 +115,7 @@ if __name__=='__main__':
     uploads=[]
     if a.model: uploads.append((s.MODEL_BASE,model))
     if a.image: uploads.append((s.ACT0_BASE,image))
-    rows=plan(int(a.cpu),a.seq,uploads,not a.summary,a.pmu)
+    rows=plan(int(a.cpu),a.seq,uploads,not a.summary,a.pmu or bool(a.port))
     if a.port:
         import serial
         with serial.Serial(a.port,s.UART_BAUD,timeout=s.TIMEOUT_MS/1000) as port:

@@ -4,7 +4,34 @@
 
 [项目需求 V1.2](扩展实验.md) · [阶段④实验记录](docs/阶段四.md) · [RISC-V 核](rtl/cpu/rv32_core.v) · [阵列控制器](rtl/array/os_accel.v) · [SoC 顶层](rtl/soc/inference.v)
 
-## EGO1 实测
+## 已冻结的 EGO1 实板版本
+
+`main` 保留 50 MHz 基线，100 MHz 流式设计在 `perf/stream-im2col-ppu-100mhz` 分支继续开发。复现实板结果时，请选择下表中的 Tag。两个版本均使用 Fashion-MNIST 官方测试集首图，预测为 9（短靴），十项分数与定点参考一致。
+
+| Tag | 提交 | 板上 CONFIG | 纯 CPU | 8×8 加速 | 同版加速比 |
+|---|---|---|---:|---:|---:|
+| [v4.0-50mhz](https://github.com/LilywantbecomeNIUBI/fpga-lab2/tree/v4.0-50mhz) | `0014c72` | `0x308` | 69.54842 ms | 7.76560 ms | 8.96× |
+| [v5.0-100mhz](https://github.com/LilywantbecomeNIUBI/fpga-lab2/tree/v5.0-100mhz) | `3d3ce7b` | `0xF08` | 36.75109 ms | 0.15664 ms | 234.62× |
+
+两版加速路径的周期数分别为 388,280 和 15,664，按各自标称时钟折算，后者快 49.58 倍。以上时间均不含串口传输。详见 [50 MHz 实验记录](docs/阶段四.md) 和 [100 MHz 实验记录](docs/流式推理.md)。
+
+在干净的工作区执行 `git fetch origin --tags`，再任选一组命令。仅回放实板数据需要 Python 3.10+，构建 bit 还需要下文列出的工具和课程 IP。
+
+```powershell
+# 50 MHz
+git switch --detach v4.0-50mhz
+python infer.py --fashion --pmu --verify examples/ego1_fashion.hex
+python soc.py --side 8 --packed --fast --fashion --build
+
+# 100 MHz
+git switch --detach v5.0-100mhz
+python infer.py --fashion --pmu --verify examples/ego1_stream_fashion.hex
+python soc.py --side 8 --packed --stream --fashion --mhz100 --build
+```
+
+验证完执行 `git switch main` 回到 50 MHz，或执行 `git switch perf/stream-im2col-ppu-100mhz` 继续开发。Tag 保存源码和回包。原始 bit、固件和 Vivado 报告保存在本地 `out/frozen/<Tag>.zip` 的 `hardware/` 目录，归档内的 `VERSION.txt` 记录提交和 bit 的 SHA-256。构建命令会改写常规输出目录，请保留归档。
+
+## 50 MHz 历史实测
 
 两行分别使用各自测试集的首张图。每行的两种模式在相同 bit、相同输入和 50 MHz 核心时钟下运行，计时包含调度、搬运与后处理，不含网页 UART。十个分类分数均与 Python 定点参考逐位一致。
 
@@ -27,9 +54,9 @@ python phase4.py
 
 仪表盘默认回放[实板回包](examples/)。按 `c` 切换纯 CPU 和协同模式，`m` 切换模型，`q` 退出。远程教学平台已验证网页 HEX 收发，Python 直连仍待验证。
 
-## 构建与上板
+## 50 MHz 基线构建与上板
 
-完整构建使用 Windows、Vivado 2022.2、[Zig 0.13.0 和指令测试环境](tests/cpu/README.md)。将本仓库和实验一放在同一父目录，保留 `../实验一/工程/EGO1_UART回显` 中的课程 IP 和 XDC。Vivado 安装路径在 [integrate.py](integrate.py) 中设置。
+复现下述基线先执行 `git switch --detach v4.0-50mhz`。完整构建使用 Windows、Vivado 2022.2、[Zig 0.13.0 和指令测试环境](tests/cpu/README.md)。将本仓库和实验一放在同一父目录，保留 `../实验一/工程/EGO1_UART回显` 中的课程 IP 和 XDC。Vivado 安装路径在 [integrate.py](integrate.py) 中设置。
 
 ```powershell
 python soc.py --side 8 --packed --fast --fashion --build

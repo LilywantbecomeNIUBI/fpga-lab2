@@ -28,11 +28,12 @@ def render(result,scores,cpu,fashion,live=False,color=False):
         length=round(frac*28)
         return tint('36','#'*length)+'-'*(28-length)
     side=result.get('CONFIG',s.PE_SIDE)&255
+    hz=s.CLK_HZ if result.get('CONFIG',0)&2048 else s.CORE_HZ
     name='Fashion-MNIST' if fashion else 'MNIST'
     pred=result['RESULT']
     label=FASHION[pred] if fashion else str(pred)
     lines=[tint('1;36',f'EGO1  /  {name}  /  '+('UART' if live else 'board replay')),
-           '  RV32I + Zmmul   '+('CPU only' if cpu else f'OS {side}x{side}')+f'   {s.CORE_HZ/1e6:g} MHz',
+           '  RV32I + Zmmul   '+('CPU only' if cpu else f'OS {side}x{side}')+f'   {hz/1e6:g} MHz',
            tint('1;32',f'  DONE   {pred}  {label}     {result["ms"]:.5f} ms'),
            '  CRC + 10 signed scores verified     '+str(result['CPU_CYCLES'])+' cycles','']
     for key in ('LAYER1','LAYER2','FC'):

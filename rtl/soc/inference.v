@@ -8,7 +8,24 @@ module inference #(parameter SIDE=`SOC_PE_SIDE, PACKED=0, FAST=0) (
     output reg running,finished,failed,output wire dma,acc,
     output reg [31:0] prediction
 );
+`ifdef SOC_STREAM
+    localparam STREAM=1;
+`else
+    localparam STREAM=0;
+`endif
+`ifdef SOC_100
+    localparam FULL_CLOCK=1;
+`else
+    localparam FULL_CLOCK=0;
+`endif
     reg mode;
+    reg [31:0] window_cfg,ppu_ctrl;
+    reg [15:0] ppu_dst;
+    wire core_busy,draining,post_we;
+    wire [15:0] post_addr;
+    wire [7:0] post_data;
+    wire post=STREAM && ppu_ctrl[8];
+    assign acc=core_busy || (STREAM && draining);
     wire [31:0] pc,addr,wd;
     wire fetch,valid;
     wire [3:0] mask;
@@ -54,8 +71,35 @@ module inference #(parameter SIDE=`SOC_PE_SIDE, PACKED=0, FAST=0) (
             if(acc_start) active_bank<=alt_start;
         end
     end
-    copy_dma mover(clk,rst_n && running,dma_start,conflict,src,dst,len,
-                   dma,dma_error,writing,index,target,bank_b);
+    wire linear_busy,linear_error,linear_we,linear_b;
+    wire win_busy,win_error,win_we;
+    wire [13:0] linear_idx,win_idx;
+    wire [9:0] linear_target,win_target;
+    wire [31:0] win_data;
+    reg window_mode;
+    wire command=write && addr==`SOC_REG_DMA_CTRL && !dma;
+    always @(posedge clk) begin
+        if(!rst_n || !running) begin
+            window_mode<=0; ppu_ctrl<=0;
+        end else begin
+            if(command) window_mode<=STREAM && wd==2;
+            if(write && !dma && addr==`SOC_REG_WINDOW) window_cfg<=wd;
+            if(write && !acc && addr==`SOC_REG_PPU_CTRL) ppu_ctrl<=wd;
+            if(write && !acc && addr==`SOC_REG_PPU_DST) ppu_dst<=wd;
+        end
+    end
+    copy_dma mover(clk,rst_n && running,dma_start && !dma,conflict,src,dst,len,
+                   linear_busy,linear_error,linear_we,linear_idx,linear_target,linear_b);
+    windows gather(clk,rst_n && running,command && STREAM && wd==2,
+                   conflict || dst!=`SOC_A_BASE,src,window_cfg,len,ram_q,
+                   win_busy,win_error,win_idx,win_we,win_target,win_data);
+    assign dma=linear_busy || (STREAM && win_busy);
+    assign dma_error=window_mode ? win_error : linear_error;
+    assign index=window_mode ? win_idx : linear_idx;
+    assign target=window_mode ? win_target : linear_target;
+    assign bank_b=!window_mode && linear_b;
+    assign writing=window_mode ? win_we : linear_we;
+    wire [31:0] payload=window_mode ? win_data : ram_q;
     wire host_we=!running && upload;
     wire [13:0] ra=host_we ? upload_addr[15:2] : dma ? index : addr[15:2];
     wire [31:0] din=host_we ? upload_data : wd;
@@ -74,17 +118,26 @@ module inference #(parameter SIDE=`SOC_PE_SIDE, PACKED=0, FAST=0) (
     wire [9:0] ca;
     wire cwe,done,err;
     wire [8*SIDE-1:0] a0,a1;
-    link_operands #(.SIDE(SIDE)) a_mem(clk,writing && !bank_b && !dma_bank,1'b0,target,ram_q,,aa,a0);
+    link_operands #(.SIDE(SIDE)) a_mem(clk,writing && !bank_b && !dma_bank,1'b0,target,payload,,aa,a0);
     generate if (FAST) begin : pingpong
-        link_operands #(.SIDE(SIDE)) alt_mem(clk,writing && !bank_b && dma_bank,1'b0,target,ram_q,,aa,a1);
+        link_operands #(.SIDE(SIDE)) alt_mem(clk,writing && !bank_b && dma_bank,1'b0,target,payload,,aa,a1);
         assign ad=active_bank ? a1 : a0;
     end else assign ad=a0;
     endgenerate
-    link_operands #(.SIDE(SIDE)) b_mem(clk,writing && bank_b,1'b0,target,ram_q,,ba,bd);
-    link_results c_mem(clk,cwe,ca,cd,addr[11:2],cq);
+    link_operands #(.SIDE(SIDE)) b_mem(clk,writing && bank_b,1'b0,target,payload,,ba,bd);
+    ppu postprocess(clk,rst_n && running,
+        write && !acc && addr[31:6]==(`SOC_REG_BIAS>>6),addr[5:2],wd,
+        ppu_ctrl,ppu_dst,cwe && post,ca,cd,draining,post_we,post_addr,post_data);
+    // Independent RAM write port lets the next strip read the source ACT.
+    integer byte_lane;
+    always @(posedge clk)
+        for(byte_lane=0;byte_lane<4;byte_lane=byte_lane+1)
+            if(STREAM && running && post_we && post_addr>=`SOC_ACT1_BASE && post_addr[1:0]==byte_lane)
+                ram[post_addr[15:2]][byte_lane*8+:8]<=post_data;
+    link_results c_mem(clk,cwe && !post,ca,cd,addr[11:2],cq);
     os_accel #(.SIDE(SIDE),.PACKED(PACKED)) array(.clk(clk),.rst_n(rst_n && running),.start(acc_start),
         .accum(1'b0),.clear_chain(1'b0),.m(m),.k(k),.n(n),
-        .busy(acc),.done(done),.error(err),.a_addr(aa),.b_addr(ba),
+        .busy(core_busy),.done(done),.error(err),.a_addr(aa),.b_addr(ba),
         .a_data(ad),.b_data(bd),.c_we(cwe),.c_addr(ca),.c_data(cd),
         .cycles(job_cycles),.mac_count(job_macs));
 
@@ -118,7 +171,7 @@ module inference #(parameter SIDE=`SOC_PE_SIDE, PACKED=0, FAST=0) (
             `SOC_REG_LAYER2:value=l2;
             `SOC_REG_FC:value=fc;
             `SOC_REG_KERNEL:value=kernel;
-            `SOC_REG_CONFIG:value=SIDE | (PACKED<<8) | (FAST<<9);
+            `SOC_REG_CONFIG:value=SIDE | (PACKED<<8) | (FAST<<9) | (STREAM<<10) | (FULL_CLOCK<<11);
             `SOC_REG_OVERLAP:value=overlap;
             `SOC_REG_MEM_OPS:value=mem_ops;
             `SOC_REG_MEM_WAIT:value=mem_wait;
@@ -139,7 +192,7 @@ module inference #(parameter SIDE=`SOC_PE_SIDE, PACKED=0, FAST=0) (
             if(dma && acc) overlap<=overlap+1;
             if(valid && ready) mem_ops<=mem_ops+1;
             if(valid && !ready) mem_wait<=mem_wait+1;
-            if(FAST && retired && insn[6:0]==`SOC_INSN_MAX4) max4_count<=max4_count+1;
+            if(FAST && retired && insn[6:0]==`SOC_INSN_MAX4 && insn[14:12]==0) max4_count<=max4_count+1;
             ticks<=ticks+1;
             if(dma) begin
                 transfer<=transfer+1;
@@ -169,7 +222,7 @@ module inference #(parameter SIDE=`SOC_PE_SIDE, PACKED=0, FAST=0) (
                 default:if(addr>=`SOC_REG_LOGITS && addr<`SOC_REG_LOGITS+40)
                     logits[addr[5:2]^4'd8]<=wd;
             endcase
-            if(ticks==32'd50000000) begin
+            if(ticks==`SOC_CORE_HZ) begin
                 failed<=1; running<=0;
             end
         end
